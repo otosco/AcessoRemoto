@@ -210,9 +210,35 @@ function Send-PinSunshine {
     try {
         Enable-SslIgnorar
         $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${Usuario}:${Senha}"))
-        $corpo = @{ pin = $Pin; name = $NomeMicro } | ConvertTo-Json -Compress
-        $resp = Invoke-RestMethod -Method Post -Uri ("https://${HostAlvo}:{0}/api/pin" -f $Script:PortaPainel) `
-            -Headers @{ Authorization = "Basic $basic" } -ContentType 'application/json' -Body $corpo -TimeoutSec 15
+        $uri = "https://${HostAlvo}:{0}/api/pin" -f $Script:PortaPainel
+        $hdr = @{ Authorization = "Basic $basic" }
+        $dados = @{ pin = $Pin; name = $NomeMicro }
+
+        # Sunshine novo: o PIN precisa do id do pedido pendente (GET /api/pin -> pairings[]).
+        # Sunshine antigo: GET nao lista pedidos e o POST vai so com pin + name.
+        $idPedido = $null
+        $listou = $false
+        for ($i = 0; $i -lt 8 -and -not $idPedido; $i++) {
+            try {
+                $lista = Invoke-RestMethod -Method Get -Uri $uri -Headers $hdr -TimeoutSec 10
+            } catch {
+                $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
+                if ($cod -eq 401) { return [pscustomobject]@{ Ok = $false; Erro = 'Usuário ou senha do painel incorretos.' } }
+                break
+            }
+            if ($null -eq $lista -or -not ($lista.PSObject.Properties.Name -contains 'pairings')) { break }
+            $listou = $true
+            $pedidos = @($lista.pairings)
+            $meusIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
+            $alvo = $pedidos | Where-Object { $meusIps -contains $_.address } | Select-Object -Last 1
+            if (-not $alvo -and $pedidos.Count -eq 1) { $alvo = $pedidos[0] }
+            if ($alvo) { $idPedido = $alvo.id } else { Start-Sleep -Milliseconds 750 }
+        }
+        if ($listou -and -not $idPedido) { return [pscustomobject]@{ Ok = $false; Erro = 'O pedido de pareamento não apareceu no Sunshine do outro PC.' } }
+        if ($idPedido) { $dados['pairing_id'] = $idPedido }
+
+        $corpo = $dados | ConvertTo-Json -Compress
+        $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers $hdr -ContentType 'application/json' -Body $corpo -TimeoutSec 15
         if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = '' } }
         return [pscustomobject]@{ Ok = $false; Erro = 'O Sunshine recusou o PIN.' }
     } catch {
@@ -268,7 +294,7 @@ function Show-PinNavegador {
     $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $f.ClientSize = New-Object Drawing.Size(440, 250); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
     $l1 = New-Object System.Windows.Forms.Label
-    $l1.Text = "No navegador que abriu (painel de $HostAlvo), entre com o usuário/senha do painel e digite o PIN abaixo no campo PIN. O aviso de certificado é normal."
+    $l1.Text = "No navegador que abriu (painel de $HostAlvo), entre com o usuário/senha do painel, digite o PIN abaixo e um nome de dispositivo. Se aparecer 'Erro de Proteção CSRF', feche e use a opção com usuário/senha."
     $l1.SetBounds(16, 12, 408, 66)
     $lp = New-Object System.Windows.Forms.Label
     $lp.Text = $Pin; $lp.Font = New-Object Drawing.Font('Segoe UI', 44, [Drawing.FontStyle]::Bold)
