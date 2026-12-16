@@ -190,6 +190,18 @@ function Test-MoonlightPareado {
 }
 
 # ------------------------------------------------------------ painel Sunshine (PIN)
+function Write-LogConectar {
+    # Log de diagnóstico do pareamento: %LOCALAPPDATA%\AcessoRemoto\conectar.log (nunca grava senha).
+    param([string]$Texto)
+    try {
+        $d = Join-Path $env:LOCALAPPDATA 'AcessoRemoto'
+        if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force $d | Out-Null }
+        $f = Join-Path $d 'conectar.log'
+        if ((Test-Path $f) -and (Get-Item $f).Length -gt 1MB) { Remove-Item $f -Force }
+        Add-Content -LiteralPath $f -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Texto) -Encoding UTF8
+    } catch { }
+}
+
 function Enable-SslIgnorar {
     if (-not ('AcessoRemotoSsl' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -223,13 +235,18 @@ function Send-PinSunshine {
                 $lista = Invoke-RestMethod -Method Get -Uri $uri -Headers $hdr -TimeoutSec 10
             } catch {
                 $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
+                Write-LogConectar ("GET /api/pin falhou (HTTP {0}): {1}" -f $cod, $_.Exception.Message)
                 if ($cod -eq 401) { return [pscustomobject]@{ Ok = $false; Erro = 'Usuário ou senha do painel incorretos.' } }
                 break
             }
-            if ($null -eq $lista -or -not ($lista.PSObject.Properties.Name -contains 'pairings')) { break }
+            if ($null -eq $lista -or -not ($lista.PSObject.Properties.Name -contains 'pairings')) {
+                Write-LogConectar ("GET /api/pin sem lista de pedidos (Sunshine antigo?): " + ($lista | ConvertTo-Json -Compress -Depth 4))
+                break
+            }
             $listou = $true
             $pedidos = @($lista.pairings)
             $meusIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
+            Write-LogConectar ("tentativa {0}: pedidos={1} meus IPs={2}" -f ($i + 1), ($pedidos | ConvertTo-Json -Compress -Depth 4), ($meusIps -join ','))
             $alvo = $pedidos | Where-Object { $meusIps -contains $_.address } | Select-Object -Last 1
             if (-not $alvo -and $pedidos.Count -eq 1) { $alvo = $pedidos[0] }
             if ($alvo) { $idPedido = $alvo.id } else { Start-Sleep -Milliseconds 750 }
@@ -238,10 +255,13 @@ function Send-PinSunshine {
         if ($idPedido) { $dados['pairing_id'] = $idPedido }
 
         $corpo = $dados | ConvertTo-Json -Compress
+        Write-LogConectar ("POST /api/pin: " + $corpo)
         $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers $hdr -ContentType 'application/json' -Body $corpo -TimeoutSec 15
+        Write-LogConectar ("resposta: " + ($resp | ConvertTo-Json -Compress -Depth 4))
         if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = '' } }
         return [pscustomobject]@{ Ok = $false; Erro = 'O Sunshine recusou o PIN.' }
     } catch {
+        Write-LogConectar ("erro ao enviar o PIN: {0} {1}" -f $_.Exception.Message, $_.ErrorDetails.Message)
         return [pscustomobject]@{ Ok = $false; Erro = $_.Exception.Message }
     }
 }
@@ -316,10 +336,12 @@ function Invoke-Pareamento {
     $o = [IO.Path]::GetTempFileName(); $e = [IO.Path]::GetTempFileName()
     $p = Start-Process -FilePath $Exe -ArgumentList ('pair "{0}" --pin {1}' -f $HostAlvo, $pin) -WindowStyle Hidden -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
     $null = $p.Handle
+    Write-LogConectar ("=== pareamento com {0}: Moonlight pair iniciado (pid {1}) com PIN {2}" -f $HostAlvo, $p.Id, $pin)
     try {
         Start-Sleep -Seconds 2
         $cred = Show-Credenciais -HostAlvo $HostAlvo
-        if ($null -eq $cred) { try { $p.Kill() } catch { }; return $false }
+        if ($null -eq $cred) { Write-LogConectar 'usuario cancelou'; try { $p.Kill() } catch { }; return $false }
+        Write-LogConectar ("credenciais informadas; pair ainda rodando={0}" -f (-not $p.HasExited))
         $enviado = $false
         if ($cred -is [hashtable]) {
             & $Status 'Enviando o PIN ao Sunshine do outro PC...'
@@ -328,7 +350,11 @@ function Invoke-Pareamento {
         }
         if ($enviado) { $terminou = Wait-Processo -Proc $p -TimeoutSeg 45 }
         else { $terminou = Show-PinNavegador -HostAlvo $HostAlvo -Pin $pin -ProcPar $p }
-        if (-not $terminou) { try { $p.Kill() } catch { }; return $false }
+        if (-not $terminou) { try { $p.Kill() } catch { } }
+        $codigo = if ($p.HasExited) { $p.ExitCode } else { 'nao terminou' }
+        Write-LogConectar ("Moonlight pair terminou={0} codigo={1}" -f $terminou, $codigo)
+        Write-LogConectar ("saida do pair: " + (((Get-Content -LiteralPath $o, $e -ErrorAction SilentlyContinue) | Where-Object { $_ -match '(?i)pair|error|fail|erro|pin' } | Select-Object -Last 12) -join ' || '))
+        if (-not $terminou) { return $false }
         return ($p.ExitCode -eq 0)
     } finally { Remove-Item $o, $e -Force -ErrorAction SilentlyContinue }
 }
