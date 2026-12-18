@@ -74,6 +74,15 @@ Na primeira vez ele faz o pareamento sozinho, em alguns segundos. Nas próximas,
 | `Ctrl + Alt + Shift + Z` | Soltar o mouse e o teclado |
 | `Ctrl + Alt + Shift + X` | Alternar tela cheia / janela |
 | `Ctrl + Alt + Shift + S` | Mostrar estatísticas (latência, FPS) |
+| `Ctrl + Alt + Shift + D` | Minimizar a janela da conexão |
+| `Ctrl + Alt + Shift + V` | Digitar no outro PC o texto copiado neste PC (colar) |
+| `Ctrl + Alt + Shift + M` | Trocar o modo do mouse (capturado ou controle direto) |
+| `Ctrl + Alt + Shift + C` | Mostrar/ocultar o cursor deste PC no modo de mouse para área de trabalho remota |
+| `Ctrl + Alt + Shift + L` | Prender/soltar o mouse dentro da imagem (requer "Otimizar mouse para área de trabalho remota" nas configurações do Moonlight) |
+
+**Tela de toque (notebook com touch, celular, tablet):** no modo *trackpad*, arraste para mover o cursor, toque com 1 dedo = clique, segure 1 dedo e toque com outro = clique direito, arraste com 2 dedos = rolar. No celular, toque com 3 dedos abre o teclado.
+
+Lista oficial completa: [guia do Moonlight](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide#keyboardmousegamepad-input-options).
 
 ### O painel "Este PC"
 

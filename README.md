@@ -74,6 +74,15 @@ The first time, it pairs by itself in a few seconds. After that, just pick the P
 | `Ctrl + Alt + Shift + Z` | Release mouse and keyboard |
 | `Ctrl + Alt + Shift + X` | Toggle full screen / window |
 | `Ctrl + Alt + Shift + S` | Show statistics (latency, FPS) |
+| `Ctrl + Alt + Shift + D` | Minimize the stream window |
+| `Ctrl + Alt + Shift + V` | Type this PC's clipboard text on the other PC (paste) |
+| `Ctrl + Alt + Shift + M` | Toggle mouse mode (pointer capture or direct control) |
+| `Ctrl + Alt + Shift + C` | Show/hide this PC's cursor in remote-desktop mouse mode |
+| `Ctrl + Alt + Shift + L` | Lock/unlock the mouse to the video area (requires "Optimize mouse for remote desktop" in Moonlight settings) |
+
+**Touch screens (touch laptop, phone, tablet):** in *trackpad* mode, swipe to move the cursor, 1-finger tap = click, hold 1 finger and tap another = right click, 2-finger drag = scroll. On phones, a 3-finger tap opens the keyboard.
+
+Full official list: [Moonlight setup guide](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide#keyboardmousegamepad-input-options).
 
 ### The "This PC" panel
 

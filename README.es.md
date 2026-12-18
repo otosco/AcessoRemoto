@@ -74,6 +74,15 @@ La primera vez se empareja solo, en unos segundos. Las siguientes, basta con ele
 | `Ctrl + Alt + Shift + Z` | Soltar el ratón y el teclado |
 | `Ctrl + Alt + Shift + X` | Alternar pantalla completa / ventana |
 | `Ctrl + Alt + Shift + S` | Mostrar estadísticas (latencia, FPS) |
+| `Ctrl + Alt + Shift + D` | Minimizar la ventana de la conexión |
+| `Ctrl + Alt + Shift + V` | Escribir en el otro PC el texto copiado en este PC (pegar) |
+| `Ctrl + Alt + Shift + M` | Cambiar el modo del ratón (capturado o control directo) |
+| `Ctrl + Alt + Shift + C` | Mostrar/ocultar el cursor de este PC en el modo de ratón para escritorio remoto |
+| `Ctrl + Alt + Shift + L` | Bloquear/liberar el ratón dentro de la imagen (requiere "Optimizar ratón para escritorio remoto" en la configuración de Moonlight) |
+
+**Pantallas táctiles (portátil táctil, móvil, tableta):** en modo *trackpad*, desliza para mover el cursor, toque con 1 dedo = clic, mantén 1 dedo y toca con otro = clic derecho, arrastra con 2 dedos = desplazar. En el móvil, un toque con 3 dedos abre el teclado.
+
+Lista oficial completa: [guía de Moonlight](https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide#keyboardmousegamepad-input-options).
 
 ### El panel "Este PC"
 
