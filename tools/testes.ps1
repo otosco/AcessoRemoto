@@ -69,7 +69,7 @@ Set-Idioma 'pt'; Verifica 'T com chave inexistente devolve a chave' ((T 'nao.exi
 # ---------------------------------------------------------------- 3. funcoes puras
 Write-Host '[3] Funcoes puras' -ForegroundColor Cyan
 . (Join-Path $src 'comum.ps1')
-Verifica 'versao.txt unica = 1.3.0' ((Get-VersaoApp -Pasta $src) -eq '1.3.0') (Get-VersaoApp -Pasta $src)
+Verifica 'versao.txt unica = 1.3.1' ((Get-VersaoApp -Pasta $src) -eq '1.3.1') (Get-VersaoApp -Pasta $src)
 Verifica '1.10.0 > 1.9.0' ((Compare-Versao '1.10.0' '1.9.0') -eq 1)
 Verifica 'v1.2.0 = 1.2.0' ((Compare-Versao 'v1.2.0' '1.2.0') -eq 0)
 Verifica '1.2 = 1.2.0 (completa com zeros)' ((Compare-Versao '1.2' '1.2.0') -eq 0)
@@ -115,6 +115,21 @@ Verifica 'celular: nenhum pedido -> nenhum' ($s4.Estado -eq 'nenhum' -and $s4.Ca
 $s5 = Get-Sel '{"pairings":[{"id":"p1","address":"192.168.0.10","name":"PC"}]}' $meusIps
 Verifica 'celular: so pedido do proprio PC -> nenhum' ($s5.Estado -eq 'nenhum')
 
+# --- diagnostico quando a porta nao responde (JSON simulado do "tailscale status --json")
+function Get-Diag([string]$alvo, [string]$json = $jsonTs) { (Get-DiagnosticoHost -HostAlvo $alvo -Json $json).Estado }
+Verifica 'diagnostico: peer online (por IP)' ((Get-Diag '100.101.102.104') -eq 'online')
+Verifica 'diagnostico: peer online (por nome curto)' ((Get-Diag 'casa-sala') -eq 'online' -and (Get-Diag 'CASA-SALA') -eq 'online')
+Verifica 'diagnostico: peer online (por DNS, com ponto final)' ((Get-Diag 'casa-sala.exemplo.ts.net.') -eq 'online')
+Verifica 'diagnostico: peer offline (IP, nome e DNS)' ((Get-Diag '100.101.102.105') -eq 'offline' -and (Get-Diag 'notebook') -eq 'offline' -and (Get-Diag 'notebook.exemplo.ts.net') -eq 'offline')
+Verifica 'diagnostico: peer inexistente (IP e nome) -> offline' ((Get-Diag '100.101.102.199') -eq 'offline' -and (Get-Diag 'naoexiste') -eq 'offline')
+Verifica 'diagnostico: alvo que nao e do Tailscale -> generico' ((Get-Diag '192.168.0.50') -eq 'generico' -and (Get-Diag 'pc.local') -eq 'generico')
+Verifica 'diagnostico: JSON vazio/invalido -> generico' ((Get-Diag 'casa-sala' '') -eq 'generico' -and (Get-Diag 'casa-sala' 'lixo') -eq 'generico')
+$dg = Get-DiagnosticoHost -HostAlvo '100.101.102.104' -Json $jsonTs
+Verifica 'diagnostico: nome do peer vem do JSON' ($dg.Nome -eq 'casa-sala')
+Verifica 'mensagem: offline cita o PC e o Tailscale' ((Get-MensagemSemResposta -Diagnostico (Get-DiagnosticoHost -HostAlvo 'notebook' -Json $jsonTs) -HostAlvo 'notebook') -eq 'notebook is off or disconnected from Tailscale.')
+Verifica 'mensagem: online cita o Sunshine e o instalador' ((Get-MensagemSemResposta -Diagnostico $dg -HostAlvo '100.101.102.104') -like 'casa-sala is online, but its Sunshine did not answer.*run the Acesso Remoto installer again*')
+Verifica 'mensagem: generico mantem c.sem_resposta' ((Get-MensagemSemResposta -Diagnostico (Get-DiagnosticoHost -HostAlvo '192.168.0.50' -Json $jsonTs) -HostAlvo '192.168.0.50') -eq (T 'c.sem_resposta' '192.168.0.50'))
+
 # --- GET contra o painel local com usuario/senha de teste (nao altera nada); sem Sunshine local o estado e 'erro'
 $t0 = Get-Date
 $g401 = Get-PedidosPin -HostAlvo '127.0.0.1' -Usuario 'x_teste' -Senha 'senha-errada-123' -TimeoutSeg 6
@@ -148,6 +163,81 @@ try {
 Verifica 'chave de teste apagada' (-not (Test-Path $chaveTeste))
 Verifica 'chave real (HKLM) usada pelo instalador' ($Script:ChaveDesinstalar -eq 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcessoRemoto')
 Verifica 'Test-SenhaAcessoValida (pt)' ((Test-SenhaAcessoValida 'abc') -like '*6 caracteres*' -and (Test-SenhaAcessoValida 'abcdef') -eq '' -and (Test-SenhaAcessoValida 'abcdef' 'abcdeg') -like '*iguais*')
+
+# --- portas e regras de firewall do Sunshine (so funcoes puras: nada de New-NetFirewallRule)
+$p0 = Get-PortasSunshine
+Verifica 'portas padrao (47989): TCP 47984,47989,47990,48010' (($p0.Tcp -join ',') -eq '47984,47989,47990,48010' -and $p0.Painel -eq 47990)
+Verifica 'portas padrao (47989): UDP 47998,47999,48000,48002,48010' (($p0.Udp -join ',') -eq '47998,47999,48000,48002,48010')
+$p1 = Get-PortasSunshine -PortaBase 50000
+Verifica 'portas com base 50000: TCP N-5,N,N+1,N+21' (($p1.Tcp -join ',') -eq '49995,50000,50001,50021' -and $p1.Painel -eq 50001)
+Verifica 'portas com base 50000: UDP N+9,N+10,N+11,N+13,N+21' (($p1.Udp -join ',') -eq '50009,50010,50011,50013,50021')
+$tmpConf = [IO.Path]::GetTempFileName()
+try {
+    [IO.File]::WriteAllLines($tmpConf, [string[]]@('# port = 1234', 'encoder = nvenc', 'port = 50000'))
+    Verifica 'Get-PortaBaseSunshine le "port = N" (ignora comentario)' ((Get-PortaBaseSunshine -Arquivo $tmpConf) -eq 50000)
+    [IO.File]::WriteAllLines($tmpConf, [string[]]@('encoder = nvenc'))
+    Verifica 'Get-PortaBaseSunshine sem a chave -> 47989' ((Get-PortaBaseSunshine -Arquivo $tmpConf) -eq 47989)
+    [IO.File]::WriteAllLines($tmpConf, [string[]]@('port = abc'))
+    Verifica 'Get-PortaBaseSunshine com valor invalido -> 47989' ((Get-PortaBaseSunshine -Arquivo $tmpConf) -eq 47989)
+    [IO.File]::WriteAllLines($tmpConf, [string[]]@('port = 80'))
+    Verifica 'Get-PortaBaseSunshine com porta fora da faixa -> 47989' ((Get-PortaBaseSunshine -Arquivo $tmpConf) -eq 47989)
+    Verifica 'Get-PortaBaseSunshine sem arquivo -> 47989' ((Get-PortaBaseSunshine -Arquivo ($tmpConf + '.nao')) -eq 47989)
+} finally { Remove-Item $tmpConf -Force -ErrorAction SilentlyContinue }
+$rg = @(Get-ParametrosRegrasSunshine)
+Verifica 'regras: duas (TCP e UDP) com os nomes combinados' ($rg.Count -eq 2 -and $rg[0].DisplayName -eq 'AcessoRemoto - Sunshine TCP (Tailscale)' -and $rg[1].DisplayName -eq 'AcessoRemoto - Sunshine UDP (Tailscale)')
+Verifica 'regras: Inbound/Allow/Profile Any' (@($rg | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' -and $_.Profile -eq 'Any' }).Count -eq 2)
+Verifica 'regras: portas TCP e UDP' (($rg[0].LocalPort -join ',') -eq '47984,47989,47990,48010' -and $rg[0].Protocol -eq 'TCP' -and ($rg[1].LocalPort -join ',') -eq '47998,47999,48000,48002,48010' -and $rg[1].Protocol -eq 'UDP')
+Verifica 'regras: remoto = so Tailscale (IPv4 + IPv6)' ((@($rg | Where-Object { ($_.RemoteAddress -join ',') -eq '100.64.0.0/10,fd7a:115c:a1e0::/48' }).Count) -eq 2)
+$rg4 = @(Get-ParametrosRegrasSunshine -SoIPv4)
+Verifica 'regras: fallback so IPv4' (@($rg4 | Where-Object { ($_.RemoteAddress -join ',') -eq '100.64.0.0/10' }).Count -eq 2)
+Verifica 'regras: porta base 50000 muda as portas' (((Get-ParametrosRegrasSunshine -PortaBase 50000)[0].LocalPort -join ',') -eq '49995,50000,50001,50021')
+$cmdFw = Get-Command New-NetFirewallRule -ErrorAction SilentlyContinue
+if ($cmdFw) {
+    $semParam = @($rg | ForEach-Object { $_.PSObject.Properties.Name } | Sort-Object -Unique | Where-Object { $cmdFw.Parameters.Keys -notcontains $_ })
+    Verifica 'regras: todos os campos sao parametros validos de New-NetFirewallRule' ($semParam.Count -eq 0) ($semParam -join ',')
+}
+Verifica 'normalizacao: mascara -> prefixo' ((ConvertTo-EnderecoNormalizado '100.64.0.0/255.192.0.0') -eq '100.64.0.0/10' -and (ConvertTo-EnderecoNormalizado 'FD7A:115C:A1E0::/48') -eq 'fd7a:115c:a1e0::/48')
+$sigA = Get-AssinaturaRegra -Direction 'Inbound' -Action 'Allow' -Protocol 'TCP' -LocalPort @('48010', '47984') -RemoteAddress @('fd7a:115c:a1e0::/48', '100.64.0.0/255.192.0.0') -Profile 'Any'
+$sigB = Get-AssinaturaRegra -Direction $rg[0].Direction -Action $rg[0].Action -Protocol $rg[0].Protocol -LocalPort @('47984', '48010') -RemoteAddress $rg[0].RemoteAddress -Profile $rg[0].Profile
+$sigC = Get-AssinaturaRegra -Direction 'Inbound' -Action 'Allow' -Protocol 'TCP' -LocalPort @('47984', '48010', '47989') -RemoteAddress @('100.64.0.0/10') -Profile 'Any'
+Verifica 'assinatura: igual independe de ordem e formato da mascara' ($sigA -eq $sigB)
+Verifica 'assinatura: portas/enderecos diferentes -> diferente (regra seria recriada)' ($sigA -ne $sigC)
+$desinstTxt = [IO.File]::ReadAllText((Join-Path $src 'desinstalar.ps1'), [Text.Encoding]::UTF8)
+Verifica 'desinstalador remove as duas regras novas' ($desinstTxt.Contains("'" + $rg[0].DisplayName + "'") -and $desinstTxt.Contains("'" + $rg[1].DisplayName + "'"))
+
+# --- seguranca de terceiros (objetos simulados; Defender ignorado)
+$fwSim = @([pscustomobject]@{ displayName = 'Windows Firewall' }, [pscustomobject]@{ displayName = 'Kaspersky Internet Security' })
+$avSim = @([pscustomobject]@{ displayName = 'Windows Defender' }, [pscustomobject]@{ displayName = 'Kaspersky Internet Security' }, [pscustomobject]@{ displayName = 'Avast Free Antivirus' })
+$sg = Get-SegurancaTerceiros -Firewalls $fwSim -Antivirus $avSim
+Verifica 'terceiros: firewall de terceiros detectado, Windows Firewall ignorado' (($sg.Firewalls -join '|') -eq 'Kaspersky Internet Security')
+Verifica 'terceiros: antivirus de terceiros listados, Defender ignorado' (($sg.Antivirus -join '|') -eq 'Kaspersky Internet Security|Avast Free Antivirus')
+$sg2 = Get-SegurancaTerceiros -Firewalls @([pscustomobject]@{ displayName = 'Windows Firewall' }) -Antivirus @([pscustomobject]@{ displayName = 'Windows Defender' }, [pscustomobject]@{ displayName = 'Microsoft Defender Antivirus' })
+Verifica 'terceiros: so Defender/Windows -> nada' ($sg2.Firewalls.Count -eq 0 -and $sg2.Antivirus.Count -eq 0)
+$sg3 = Get-SegurancaTerceiros -Firewalls @() -Antivirus @()
+Verifica 'terceiros: listas vazias nao quebram' ($sg3.Firewalls.Count -eq 0 -and $sg3.Antivirus.Count -eq 0)
+Verifica 'aviso de firewall de terceiros (pt)' ((T 'i.fw_terceiro' 'Kaspersky') -eq 'Seu antivírus Kaspersky tem firewall próprio: libere o Sunshine nele se outro PC não conseguir conectar.')
+
+# --- verificacao local de portas e log do Sunshine
+$ouvinte = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+$ouvinte.Start()
+try {
+    $portaAberta = $ouvinte.LocalEndpoint.Port
+    Verifica 'Test-PortaLocal: porta aberta -> true' (Test-PortaLocal -Porta $portaAberta)
+    Verifica 'Wait-PortasLocais: porta aberta -> true' (Wait-PortasLocais -Portas @($portaAberta) -EsperaSeg 3)
+} finally { $ouvinte.Stop() }
+Verifica 'Test-PortaLocal: porta fechada -> false' (-not (Test-PortaLocal -Porta $portaAberta -TimeoutMs 800))
+Verifica 'Wait-PortasLocais: porta fechada expira (false)' (-not (Wait-PortasLocais -Portas @($portaAberta) -EsperaSeg 1))
+$tmpLog = [IO.Path]::GetTempFileName()
+try {
+    $lg = @(1..30 | ForEach-Object { "[t]: Info: linha $_" }) + @('[t]: Error: NvEnc: encoding format is not supported', '[t]: Warning: algo', '[t]: Info: fim')
+    [IO.File]::WriteAllLines($tmpLog, [string[]]$lg)
+    $rel = @(Get-LinhasLogSunshine -Arquivo $tmpLog -Max 5)
+    Verifica 'log do Sunshine: devolve erros/avisos (nao as linhas Info)' ($rel.Count -eq 2 -and $rel[0] -like '*Error*' -and $rel[1] -like '*Warning*')
+    [IO.File]::WriteAllLines($tmpLog, [string[]]@(1..30 | ForEach-Object { "[t]: Info: linha $_" }))
+    $rel2 = @(Get-LinhasLogSunshine -Arquivo $tmpLog -Max 5)
+    Verifica 'log do Sunshine: sem erros, devolve o final (5 linhas)' ($rel2.Count -eq 5 -and $rel2[4] -like '*linha 30')
+} finally { Remove-Item $tmpLog -Force -ErrorAction SilentlyContinue }
+Verifica 'log do Sunshine: arquivo ausente -> vazio' (@(Get-LinhasLogSunshine -Arquivo ($tmpLog + '.nao')).Count -eq 0)
 
 # ---------------------------------------------------------------- 4. janelas em modo demo, 3 idiomas
 Write-Host '[4] Janelas em modo -Demo (pt, en, es) + prints' -ForegroundColor Cyan

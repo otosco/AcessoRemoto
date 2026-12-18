@@ -46,7 +46,7 @@ $Script:UsuarioAcesso = 'acesso'
 $Script:PortaPainel  = 47990
 $Script:NomeRegraPainel ='AcessoRemoto - Painel Sunshine so via Tailscale'
 $Script:ChaveDesinstalar = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcessoRemoto'
-$Script:TotalEtapas  = 7
+$Script:TotalEtapas  = 8
 $Script:Falhas  = New-Object System.Collections.ArrayList
 $Script:Avisos  = New-Object System.Collections.ArrayList
 $Script:UI = $null            # tabela com os controles da janela (modo janela)
@@ -246,6 +246,173 @@ function Set-RegistroDesinstalacao {
     Set-ItemProperty -Path $Caminho -Name 'NoRepair' -Value 1 -Type DWord
 }
 
+# ------------------------------------------------------------------ portas e firewall do Sunshine
+# Porta base do Sunshine: "port = N" no sunshine.conf (padrao 47989). Valor invalido/ausente -> 47989.
+function Get-PortaBaseSunshine {
+    param([string]$Arquivo = $Script:SunshineConf)
+    $padrao = 47989
+    try {
+        if (Test-Path -LiteralPath $Arquivo) {
+            foreach ($l in @(Get-Content -LiteralPath $Arquivo -Encoding UTF8)) {
+                if ($l -match '^\s*port\s*=\s*"?(\d{1,5})"?\s*(#.*)?$') {
+                    $n = [int]$Matches[1]
+                    if ($n -ge 1030 -and $n -le 65500) { return $n }
+                }
+            }
+        }
+    } catch { }
+    return $padrao
+}
+
+# Portas do Sunshine derivadas da porta base N (deslocamentos padrao, conforme a pagina de rede do proprio Sunshine):
+#   TCP: N-5 (HTTPS), N (HTTP), N+1 (painel), N+21 (RTSP)   UDP: N+9 (video), N+10 (controle), N+11 (audio), N+13 (microfone), N+21
+function Get-PortasSunshine {
+    param([int]$PortaBase = 47989)
+    return [pscustomobject]@{
+        Base   = $PortaBase
+        Tcp    = @(($PortaBase - 5), $PortaBase, ($PortaBase + 1), ($PortaBase + 21))
+        Udp    = @(($PortaBase + 9), ($PortaBase + 10), ($PortaBase + 11), ($PortaBase + 13), ($PortaBase + 21))
+        Painel = ($PortaBase + 1)
+    }
+}
+
+# Parametros (para New-NetFirewallRule) das duas regras do Sunshine liberadas so para a faixa do Tailscale.
+function Get-ParametrosRegrasSunshine {
+    param([int]$PortaBase = 47989, [switch]$SoIPv4)
+    $p = Get-PortasSunshine -PortaBase $PortaBase
+    $remoto = @('100.64.0.0/10')
+    if (-not $SoIPv4) { $remoto += 'fd7a:115c:a1e0::/48' }
+    $regras = @()
+    foreach ($def in @(@('TCP', $p.Tcp), @('UDP', $p.Udp))) {
+        $regras += [pscustomobject]@{
+            DisplayName   = ('AcessoRemoto - Sunshine {0} (Tailscale)' -f $def[0])
+            Direction     = 'Inbound'
+            Action        = 'Allow'
+            Protocol      = $def[0]
+            LocalPort     = @($def[1] | ForEach-Object { [string]$_ })
+            RemoteAddress = $remoto
+            Profile       = 'Any'
+            Description   = ('Libera as portas {0} do Sunshine somente para a rede privada do Tailscale.' -f $def[0])
+        }
+    }
+    return $regras
+}
+
+# "100.64.0.0/255.192.0.0" -> "100.64.0.0/10"; IPv6 em minusculas; sem barra = host (/32 ou /128 nao e acrescentado).
+function ConvertTo-EnderecoNormalizado {
+    param([string]$Endereco)
+    $e = ([string]$Endereco).Trim().ToLowerInvariant()
+    if ($e -match '^(\d+\.\d+\.\d+\.\d+)/(\d+\.\d+\.\d+\.\d+)$') {
+        $bits = 0
+        foreach ($o in ($Matches[2] -split '\.')) { $bits += ([Convert]::ToString([int]$o, 2).ToCharArray() | Where-Object { $_ -eq '1' }).Count }
+        return ('{0}/{1}' -f $Matches[1], $bits)
+    }
+    return $e
+}
+
+# Assinatura comparavel de uma regra (parametros desejados ou o que o Windows devolve).
+function Get-AssinaturaRegra {
+    param([string]$Direction, [string]$Action, [string]$Protocol, [string[]]$LocalPort, [string[]]$RemoteAddress, [string]$Profile)
+    $portas = @($LocalPort | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Sort-Object { $_.PadLeft(6, '0') })
+    $rem = @($RemoteAddress | ForEach-Object { ConvertTo-EnderecoNormalizado $_ } | Where-Object { $_ } | Sort-Object)
+    return ('{0}|{1}|{2}|{3}|{4}|{5}' -f $Direction.ToLowerInvariant(), $Action.ToLowerInvariant(), $Protocol.ToUpperInvariant(), ($portas -join ','), ($rem -join ','), $Profile.ToLowerInvariant())
+}
+
+# Cria/atualiza as regras do Sunshine (idempotente). Retorna uma lista de @{ Nome; Resultado = ja|criada|recriada|falhou; SoIPv4; Erro }.
+function Set-RegrasFirewallSunshine {
+    param([int]$PortaBase = 47989)
+    $res = @()
+    $v4 = $false
+    foreach ($modelo in @(Get-ParametrosRegrasSunshine -PortaBase $PortaBase)) {
+        $r = [pscustomobject]@{ Nome = $modelo.DisplayName; Resultado = 'falhou'; SoIPv4 = $false; Erro = '' }
+        try {
+            $alvo = $modelo
+            if ($v4) { $alvo = @(Get-ParametrosRegrasSunshine -PortaBase $PortaBase -SoIPv4 | Where-Object { $_.DisplayName -eq $modelo.DisplayName })[0] }
+            $existentes = @(Get-NetFirewallRule -DisplayName $modelo.DisplayName -ErrorAction SilentlyContinue)
+            $igual = $false
+            if ($existentes.Count -eq 1) {
+                $e = $existentes[0]
+                $pf = $e | Get-NetFirewallPortFilter
+                $af = $e | Get-NetFirewallAddressFilter
+                $atual = Get-AssinaturaRegra -Direction ([string]$e.Direction) -Action ([string]$e.Action) -Protocol ([string]$pf.Protocol) -LocalPort @($pf.LocalPort) -RemoteAddress @($af.RemoteAddress) -Profile ([string]$e.Profile)
+                $desej = Get-AssinaturaRegra -Direction $alvo.Direction -Action $alvo.Action -Protocol $alvo.Protocol -LocalPort $alvo.LocalPort -RemoteAddress $alvo.RemoteAddress -Profile $alvo.Profile
+                $igual = ($atual -eq $desej) -and ($e.Enabled -eq 'True')
+            }
+            if ($igual) { $r.Resultado = 'ja'; $res += $r; continue }
+            if ($existentes.Count -gt 0) { $existentes | Remove-NetFirewallRule -ErrorAction Stop }
+            $splat = @{
+                DisplayName = $alvo.DisplayName; Direction = $alvo.Direction; Action = $alvo.Action; Protocol = $alvo.Protocol
+                LocalPort = $alvo.LocalPort; RemoteAddress = $alvo.RemoteAddress; Profile = $alvo.Profile; Description = $alvo.Description
+            }
+            try {
+                New-NetFirewallRule @splat -ErrorAction Stop | Out-Null
+            } catch {
+                if ($v4) { throw }
+                Escrever-Log ("Regra {0} com IPv6 falhou ({1}); tentando so IPv4." -f $modelo.DisplayName, $_.Exception.Message) -SoLog
+                $v4 = $true
+                $alvo = @(Get-ParametrosRegrasSunshine -PortaBase $PortaBase -SoIPv4 | Where-Object { $_.DisplayName -eq $modelo.DisplayName })[0]
+                $splat.RemoteAddress = $alvo.RemoteAddress
+                New-NetFirewallRule @splat -ErrorAction Stop | Out-Null
+            }
+            $r.Resultado = $(if ($existentes.Count -gt 0) { 'recriada' } else { 'criada' })
+            $r.SoIPv4 = $v4
+        } catch { $r.Erro = $_.Exception.Message }
+        $res += $r
+    }
+    return $res
+}
+
+# Produtos de seguranca de terceiros (ignora o Windows Defender / Firewall do Windows).
+# -Firewalls / -Antivirus recebem objetos com DisplayName (do SecurityCenter2) ou, se nulos, sao consultados.
+function Get-SegurancaTerceiros {
+    param($Firewalls = $null, $Antivirus = $null)
+    if ($null -eq $Firewalls) {
+        try { $Firewalls = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName FirewallProduct -ErrorAction Stop) } catch { $Firewalls = @() }
+    }
+    if ($null -eq $Antivirus) {
+        try { $Antivirus = @(Get-CimInstance -Namespace 'root\SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop) } catch { $Antivirus = @() }
+    }
+    $ignora = 'Windows Defender|Microsoft Defender|Windows Firewall|Firewall do Windows|Firewall de Windows'
+    $f = @($Firewalls | ForEach-Object { [string]$_.displayName } | Where-Object { $_ -and $_ -notmatch $ignora } | Select-Object -Unique)
+    $a = @($Antivirus | ForEach-Object { [string]$_.displayName } | Where-Object { $_ -and $_ -notmatch $ignora } | Select-Object -Unique)
+    return [pscustomobject]@{ Firewalls = $f; Antivirus = $a }
+}
+
+# $true se algo aceita conexao TCP em 127.0.0.1:Porta.
+function Test-PortaLocal {
+    param([int]$Porta, [int]$TimeoutMs = 1500)
+    $c = New-Object Net.Sockets.TcpClient
+    try {
+        $ar = $c.BeginConnect('127.0.0.1', $Porta, $null, $null)
+        if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+        $c.EndConnect($ar)
+        return $c.Connected
+    } catch { return $false } finally { $c.Close() }
+}
+
+# Espera ate todas as portas responderem (ou o tempo acabar). Retorna $true/$false.
+function Wait-PortasLocais {
+    param([int[]]$Portas, [int]$EsperaSeg = 60)
+    $fim = (Get-Date).AddSeconds($EsperaSeg)
+    do {
+        $todas = $true
+        foreach ($p in $Portas) { if (-not (Test-PortaLocal -Porta $p)) { $todas = $false; break } }
+        if ($todas) { return $true }
+        Wait-Ui 1000
+    } while ((Get-Date) -lt $fim)
+    return $false
+}
+
+# Ultimas linhas relevantes do log do Sunshine: erros/avisos recentes; sem eles, o final do arquivo.
+function Get-LinhasLogSunshine {
+    param([string]$Arquivo = (Join-Path $Script:SunshineDir 'config\sunshine.log'), [int]$Max = 12)
+    if (-not (Test-Path -LiteralPath $Arquivo)) { return @() }
+    $todas = @(Get-Content -LiteralPath $Arquivo -Tail 400 -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $rel = @($todas | Where-Object { $_ -match '(?i)\b(error|fatal|warning|failed|unable|could not)\b' })
+    if ($rel.Count -eq 0) { $rel = $todas }
+    return @($rel | Select-Object -Last $Max)
+}
+
 # ------------------------------------------------------------------ janela de senha
 # Monta a janela da senha de acesso. Retorna @{Form; T1; T2; Erro; Ok}.
 function New-FormSenha {
@@ -392,13 +559,13 @@ function New-JanelaInstalador {
     # --- progresso
     $pPr = & $novoPainel
     $fonteSim = New-Object Drawing.Font('Segoe UI Symbol', 12)
-    $nomes = @((T 'i.etapa1'), (T 'i.etapa2'), (T 'i.etapa3'), (T 'i.etapa4'), (T 'i.etapa5'), (T 'i.etapa6'), (T 'i.etapa7'))
+    $nomes = @((T 'i.etapa1'), (T 'i.etapa2'), (T 'i.etapa3'), (T 'i.etapa4'), (T 'i.etapa5'), (T 'i.etapa6'), (T 'i.etapa7'), (T 'i.etapa8'))
     $icones = @(); $rotulos = @()
-    for ($i = 0; $i -lt 7; $i++) {
+    for ($i = 0; $i -lt 8; $i++) {
         $li = New-Object System.Windows.Forms.Label; $li.Font = $fonteSim; $li.Text = [string][char]0x00B7; $li.ForeColor = [Drawing.Color]::Gray
-        $li.SetBounds(24, 10 + $i * 30, 30, 26); $li.TextAlign = 'MiddleCenter'
+        $li.SetBounds(24, 8 + $i * 27, 30, 25); $li.TextAlign = 'MiddleCenter'
         $lt = New-Object System.Windows.Forms.Label; $lt.Text = $nomes[$i]; $lt.ForeColor = [Drawing.Color]::Gray
-        $lt.SetBounds(60, 10 + $i * 30, 536, 26); $lt.TextAlign = 'MiddleLeft'
+        $lt.SetBounds(60, 8 + $i * 27, 536, 25); $lt.TextAlign = 'MiddleLeft'
         $pPr.Controls.AddRange(@($li, $lt)); $icones += $li; $rotulos += $lt
     }
     $barra = New-Object System.Windows.Forms.ProgressBar; $barra.SetBounds(24, 230, 572, 18); $barra.Minimum = 0; $barra.Maximum = 100
@@ -579,17 +746,17 @@ function Invoke-Demo {
                 'progresso' {
                     $Script:ModoJanela = $true
                     $Script:UI.Form.Show(); Show-Painel 'progresso'
-                    Etapa 1 7 (T 'i.etapa1')
+                    Etapa 1 8 (T 'i.etapa1')
                     Ok (T 'i.prog_ja' 'Sunshine (host)'); Ok (T 'i.prog_instalado' 'Moonlight (cliente)'); Ok (T 'i.prog_instalado' 'Tailscale (rede privada)')
-                    Etapa 2 7 (T 'i.etapa2')
-                    Ok (T 'i.svc_ok'); Ok (T 'i.fw_ja')
-                    Etapa 3 7 (T 'i.etapa3')
+                    Etapa 2 8 (T 'i.etapa2')
+                    Ok (T 'i.svc_ok'); Ok (T 'i.fw_ja'); Ok (T 'i.fw_ts_ja')
+                    Etapa 3 8 (T 'i.etapa3')
                     Info (T 'i.gpu_detectada' 'NVIDIA GeForce RTX 3060' 'NVIDIA')
                     Ok (T 'i.conf_chaves' 'encoder, nvenc_preset, nvenc_twopass, origin_web_ui_allowed')
                     Ok (T 'i.painel_regra_criada')
-                    Etapa 4 7 (T 'i.etapa4')
+                    Etapa 4 8 (T 'i.etapa4')
                     Info (T 'i.vdd_pulado')
-                    Etapa 5 7 (T 'i.etapa5')
+                    Etapa 5 8 (T 'i.etapa5')
                     Info (T 'i.ts_aguardando')
                     Show-LinkLogin 'https://login.tailscale.com/a/1a2b3c4d5e6f'
                     Set-StatusUi (T 'i.status_aguardando_login')
@@ -673,7 +840,7 @@ if ($Script:ModoJanela) {
     } else { $Script:Escolheu = $true; $querVdd = [bool]$MonitorVirtual }
     Show-Painel 'progresso'
     $Script:UI.Form.ControlBox = $false
-    foreach ($i in 1..7) { Set-IconeEtapa $i 'pendente' }
+    foreach ($i in 1..8) { Set-IconeEtapa $i 'pendente' }
 } else {
     $querVdd = $false
     if ($MonitorVirtual) { $querVdd = $true }
@@ -742,6 +909,20 @@ try {
                 if (Get-NetFirewallRule -DisplayName 'Sunshine' -ErrorAction SilentlyContinue) { Ok (T 'i.fw_criada') }
                 else { Aviso (T 'i.fw_nao_apareceu') }
             } else { Aviso (T 'i.fw_bat_ausente') }
+        }
+
+        # regras proprias para a faixa do Tailscale (a regra do Sunshine e por programa e nem sempre basta)
+        $portaBase = Get-PortaBaseSunshine
+        Escrever-Log ("Porta base do Sunshine: {0}" -f $portaBase) -SoLog
+        $resRegras = @(Set-RegrasFirewallSunshine -PortaBase $portaBase)
+        foreach ($rr in $resRegras) {
+            switch ($rr.Resultado) {
+                'ja'       { Ok (T 'i.fw_ts_ja') }
+                'criada'   { Ok (T 'i.fw_ts_criada' $rr.Nome) }
+                'recriada' { Ok (T 'i.fw_ts_recriada' $rr.Nome) }
+                default    { Aviso (T 'i.fw_ts_falhou' $rr.Nome $rr.Erro) }
+            }
+            if ($rr.SoIPv4) { Info (T 'i.fw_ts_so_ipv4' $rr.Nome) }
         }
     }
 } catch { Falha (T 'i.falha_etapa' 2 $_.Exception.Message) }
@@ -1010,6 +1191,44 @@ try {
         Ok (T 'i.registro_ok')
     } catch { Aviso (T 'i.registro_falhou' $_.Exception.Message) }
 } catch { Falha (T 'i.falha_etapa' 7 $_.Exception.Message) }
+
+# ---- 8. Verificacao final do Sunshine ----
+Etapa 8 $Script:TotalEtapas (T 'i.etapa8')
+try {
+    if (-not (Test-Path (Join-Path $Script:SunshineDir 'sunshine.exe'))) {
+        Info (T 'i.ver_sem_sunshine')
+    } else {
+        $pb = Get-PortaBaseSunshine
+        $portasVer = @($pb, ($pb + 1))
+        $txtPortas = ($portasVer -join ', ')
+        Info (T 'i.ver_aguardando' $txtPortas)
+        Set-StatusUi (T 'i.ver_aguardando' $txtPortas)
+        $respondeu = Wait-PortasLocais -Portas $portasVer -EsperaSeg 60
+        if (-not $respondeu) {
+            Info (T 'i.ver_reiniciando')
+            $svcV = Get-Service -Name 'SunshineService' -ErrorAction SilentlyContinue
+            if ($svcV) {
+                try {
+                    if ($svcV.Status -eq 'Running') { Restart-Service SunshineService -Force } else { Start-Service SunshineService }
+                } catch { Escrever-Log ("Iniciar SunshineService: " + $_.Exception.Message) -SoLog }
+            }
+            $respondeu = Wait-PortasLocais -Portas $portasVer -EsperaSeg 60
+        }
+        if ($respondeu) { Ok (T 'i.ver_ok' $txtPortas) }
+        else {
+            Falha (T 'i.ver_falhou' $txtPortas)
+            $arqLogSun = Join-Path $Script:SunshineDir 'config\sunshine.log'
+            $linhasLog = @(Get-LinhasLogSunshine -Arquivo $arqLogSun)
+            if ($linhasLog.Count -gt 0) {
+                Escrever-Log (T 'i.ver_log_cab' $arqLogSun) -SoLog
+                foreach ($ll in $linhasLog) { Escrever-Log ("    | " + $ll) -SoLog }
+            } else { Escrever-Log (T 'i.ver_sem_log' $arqLogSun) -SoLog }
+        }
+    }
+    $seg = Get-SegurancaTerceiros
+    Escrever-Log ("Firewalls de terceiros: [{0}]; antivirus de terceiros: [{1}]" -f ($seg.Firewalls -join '; '), ($seg.Antivirus -join '; ')) -SoLog
+    if ($seg.Firewalls.Count -gt 0) { Aviso (T 'i.fw_terceiro' ($seg.Firewalls -join ', ')) }
+} catch { Falha (T 'i.falha_etapa' 8 $_.Exception.Message) }
 
 Fechar-EtapaAtual
 Escrever-Log ("Fim. Falhas: {0}; avisos: {1}" -f $Script:Falhas.Count, $Script:Avisos.Count) -SoLog

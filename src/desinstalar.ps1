@@ -31,6 +31,7 @@ $Script:DestinoApp    = Join-Path $env:ProgramFiles 'AcessoRemoto'
 $Script:PastaDados    = Join-Path $env:ProgramData 'AcessoRemoto'
 $Script:ChaveDesinstalar = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcessoRemoto'
 $Script:NomeRegraPainel  = 'AcessoRemoto - Painel Sunshine so via Tailscale'
+$Script:NomesRegrasSunshine = @('AcessoRemoto - Sunshine TCP (Tailscale)', 'AcessoRemoto - Sunshine UDP (Tailscale)')
 $Script:Azul     = [Drawing.Color]::FromArgb(31, 111, 235)
 $Script:Vermelho = [Drawing.Color]::FromArgb(190, 30, 45)
 $Script:Verde    = [Drawing.Color]::FromArgb(20, 130, 60)
@@ -173,6 +174,10 @@ function Remove-AcessoRemoto {
     Add-Linha ('  ' + [char]0x2713 + ' ' + (T 'd.log_atalhos'))
     try { Get-NetFirewallRule -DisplayName $Script:NomeRegraPainel -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch { }
     Add-Linha ('  ' + [char]0x2713 + ' ' + (T 'd.log_firewall'))
+    foreach ($nr in $Script:NomesRegrasSunshine) {
+        try { Get-NetFirewallRule -DisplayName $nr -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch { }
+    }
+    Add-Linha ('  ' + [char]0x2713 + ' ' + (T 'd.log_firewall_sunshine'))
     Remove-Item $Script:ChaveDesinstalar -Recurse -Force -ErrorAction SilentlyContinue
     if ($AppData) { Remove-Item (Join-Path $AppData 'AcessoRemoto') -Recurse -Force -ErrorAction SilentlyContinue }
     Remove-Item (Join-Path $env:APPDATA 'AcessoRemoto') -Recurse -Force -ErrorAction SilentlyContinue

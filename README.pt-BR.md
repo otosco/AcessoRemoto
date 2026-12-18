@@ -139,6 +139,7 @@ Pronto: no celular, toque no PC para conectar. Isso só é feito uma vez por apa
 | O PC não aparece na lista | Ele precisa estar ligado e logado no Tailscale com a **mesma conta** (ou compartilhado com você). Clique em **Atualizar**. |
 | "Senha incorreta" | Confira a senha de acesso **do outro PC**. Se esqueceu, abra o Conectar naquele PC e use **Trocar senha de acesso**. |
 | "Não consegui falar com…" | O outro PC está desligado, sem internet ou com o Tailscale desconectado (ícone do Tailscale perto do relógio). |
+| O PC aparece online mas não conecta | O Sunshine dele não respondeu. No outro PC: rode o instalador do Acesso Remoto de novo (ele libera o firewall para o Tailscale e reinicia o Sunshine). Se tiver antivírus com firewall próprio, libere o Sunshine nele. |
 | Imagem travando | No Moonlight, ⚙ → baixe a **taxa de bits** (ex.: 10–20 Mbps) ou a resolução. |
 | Tela preta com o monitor desligado | Rode o instalador de novo, marque **Monitor virtual** (avançado) e instale. |
 | A janela do instalador não aparece | Rode `Instalar.bat -SemJanela` (do zip) para ver a versão em console; o log fica em `C:\ProgramData\AcessoRemoto\instalar.log`. |

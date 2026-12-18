@@ -190,6 +190,56 @@ function Test-AlvoTailscale {
     return $false
 }
 
+# Diagnostico de um alvo que nao respondeu na porta, a partir do JSON de "tailscale status --json".
+# Estado: 'offline' (nao esta no Tailscale ou Online=false) | 'online' (Online=true; o Sunshine e que nao respondeu)
+#       | 'generico' (alvo que nao e do Tailscale ou JSON ilegivel). Nome = nome do PC para a mensagem.
+function Get-DiagnosticoHost {
+    param([string]$HostAlvo, [string]$Json)
+    $r = [pscustomobject]@{ Estado = 'generico'; Nome = $HostAlvo }
+    $HostAlvo = $HostAlvo.Trim().TrimEnd('.')
+    if (-not (Test-AlvoTailscale $HostAlvo)) { return $r }
+    if ([string]::IsNullOrWhiteSpace($Json)) { return $r }
+    try { $o = $Json | ConvertFrom-Json } catch { return $r }
+    if (-not $o -or -not $o.BackendState) { return $r }
+    $alvo = $HostAlvo.Trim().TrimEnd('.').ToLowerInvariant()
+    $casa = {
+        param($n)
+        if (-not $n) { return $false }
+        if (@($n.TailscaleIPs) -contains $alvo) { return $true }
+        if ($n.HostName -and ([string]$n.HostName).ToLowerInvariant() -eq $alvo) { return $true }
+        $dns = ([string]$n.DNSName).TrimEnd('.').ToLowerInvariant()
+        if ($dns -and ($dns -eq $alvo -or ($dns -split '\.')[0] -eq $alvo)) { return $true }
+        return $false
+    }
+    if (& $casa $o.Self) { $r.Estado = 'online'; return $r }   # o proprio PC
+    $achou = $null
+    if ($o.Peer) {
+        foreach ($prop in $o.Peer.PSObject.Properties) { if (& $casa $prop.Value) { $achou = $prop.Value; break } }
+    }
+    if (-not $achou) { $r.Estado = 'offline'; return $r }
+    if ($achou.HostName) { $r.Nome = [string]$achou.HostName }
+    $r.Estado = $(if ($achou.Online -eq $true) { 'online' } else { 'offline' })
+    return $r
+}
+
+# Mensagem para o usuario conforme o diagnostico (texto no idioma atual).
+function Get-MensagemSemResposta {
+    param($Diagnostico, [string]$HostAlvo)
+    switch ($Diagnostico.Estado) {
+        'offline' { return (T 'c.diag_offline' $Diagnostico.Nome) }
+        'online'  { return (T 'c.diag_online' $Diagnostico.Nome) }
+        default   { return (T 'c.sem_resposta' $HostAlvo) }
+    }
+}
+
+function Get-TailscaleJsonBruto {
+    $exe = Get-TailscaleExe
+    if (-not $exe) { return '' }
+    $r = Invoke-Capturar -Exe $exe -Argumentos 'status --json' -TimeoutSeg 15
+    if ($r.Expirou) { return '' }
+    return [string]$r.Saida
+}
+
 function Test-MoonlightPareado {
     param([string]$Exe, [string]$HostAlvo)
     $r = Invoke-Capturar -Exe $Exe -Argumentos ('list "{0}"' -f $HostAlvo) -TimeoutSeg 25
@@ -1137,7 +1187,9 @@ function Invoke-Conectar {
 
         Set-StatusUI (T 'c.procurando' $alvo)
         if (-not (Test-HostAlcancavel -HostAlvo $alvo -Porta $Script:PortaHttp)) {
-            Set-StatusUI (T 'c.sem_resposta' $alvo) 'erro'; return
+            $diag = Get-DiagnosticoHost -HostAlvo $alvo -Json (Get-TailscaleJsonBruto)
+            Write-LogConectar ("sem resposta de {0}:{1} - diagnostico: {2}" -f $alvo, $Script:PortaHttp, $diag.Estado)
+            Set-StatusUI (Get-MensagemSemResposta -Diagnostico $diag -HostAlvo $alvo) 'erro'; return
         }
 
         Set-StatusUI (T 'c.verificando_pareamento')
