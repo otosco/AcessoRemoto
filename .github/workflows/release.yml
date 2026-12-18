@@ -54,6 +54,8 @@ jobs:
           SHA256: ${{ steps.hash.outputs.sha256 }}
           TAG: ${{ github.ref_name }}
         run: |
+          # "release not found" no gh e esperado na primeira vez: nao pode derrubar o passo.
+          $ErrorActionPreference = 'Continue'
           $linhas = @(
             "## Acesso Remoto $env:TAG",
             "",
