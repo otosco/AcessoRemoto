@@ -1,0 +1,81 @@
+name: release
+
+# Ao enviar uma tag vX.Y.Z, compila o instalador (IExpress, nativo do Windows)
+# e publica AcessoRemoto-Setup.exe na release da tag, com o SHA-256 nas notas.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar o IExpress
+        shell: powershell
+        run: |
+          $iex = Join-Path $env:SystemRoot 'System32\iexpress.exe'
+          if (-not (Test-Path $iex)) {
+            Write-Error "iexpress.exe nao encontrado em $iex. O build do instalador precisa do IExpress (vem com o Windows); este runner nao o tem."
+            exit 1
+          }
+          Write-Host "IExpress encontrado: $iex"
+
+      - name: Conferir a tag com src/versao.txt
+        shell: powershell
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $versao = (Get-Content src/versao.txt -Raw).Trim()
+          if ($tag -ne "v$versao") {
+            Write-Error "A tag ($tag) nao bate com src/versao.txt (v$versao). Ajuste a versao e crie a tag de novo."
+            exit 1
+          }
+
+      - name: Build
+        shell: powershell
+        run: ./build.ps1
+
+      - name: Calcular o SHA-256
+        id: hash
+        shell: powershell
+        run: |
+          $h = (Get-FileHash dist/AcessoRemoto-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "sha256=$h" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "SHA-256: $h"
+
+      - name: Criar ou atualizar a release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA256: ${{ steps.hash.outputs.sha256 }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $linhas = @(
+            "## Acesso Remoto $env:TAG",
+            "",
+            "Baixe **AcessoRemoto-Setup.exe**, de dois cliques e siga a janela de instalacao. / Download **AcessoRemoto-Setup.exe**, double-click it and follow the install window.",
+            "",
+            "**SHA-256** (AcessoRemoto-Setup.exe):",
+            "",
+            ('`' + $env:SHA256 + '`'),
+            "",
+            "Para conferir / To verify:",
+            "",
+            '`Get-FileHash .\AcessoRemoto-Setup.exe -Algorithm SHA256`',
+            "",
+            'O Windows pode mostrar "O Windows protegeu o computador" porque o .exe nao tem assinatura paga: Mais informacoes > Executar assim mesmo. / Windows may show "Windows protected your PC" because the .exe has no paid code signature: More info > Run anyway.'
+          )
+          Set-Content -Path notas.md -Value ($linhas -join "`n") -Encoding utf8
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG dist/AcessoRemoto-Setup.exe --clobber
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            gh release edit $env:TAG --notes-file notas.md
+          } else {
+            gh release create $env:TAG dist/AcessoRemoto-Setup.exe --title "Acesso Remoto $env:TAG" --notes-file notas.md --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { exit 1 }

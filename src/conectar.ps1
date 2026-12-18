@@ -1,11 +1,18 @@
 ﻿#requires -Version 5.1
 <#
-  Conectar a outro PC (v1.1.0) - escolhe o PC, digita a senha de acesso (uma vez) e conecta (Moonlight -> Sunshine).
-  Parâmetros:
-    -TesteSemJanela   monta o formulário e descarta (teste)
-    -SomenteFuncoes   só carrega as funções (teste)
+  Conectar a outro PC - escolhe o PC, digita a senha de acesso (uma vez) e conecta (Moonlight -> Sunshine).
+  Mostra tambem os dados deste PC (nome/IP Tailscale), troca de senha de acesso e aviso de versao nova.
+  Parametros:
+    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem ACESSOREMOTO_LANG)
+    -Demo                monta a janela com dados ficticios, sem tocar na rede
+    -Captura <arquivo>   com -Demo: grava a janela num PNG e sai
+    -TesteSemJanela      monta o formulario e descarta (teste)
+    -SomenteFuncoes      so carrega as funcoes (teste)
 #>
 param(
+    [string]$Idioma = '',
+    [switch]$Demo,
+    [string]$Captura = '',
     [switch]$TesteSemJanela,
     [switch]$SomenteFuncoes
 )
@@ -13,15 +20,22 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
+. (Join-Path $PSScriptRoot 'idioma.ps1')
+. (Join-Path $PSScriptRoot 'comum.ps1')
+Set-Idioma $Idioma
+
+$Script:DirApp       = $PSScriptRoot
 $Script:PastaDados   = Join-Path $env:APPDATA 'AcessoRemoto'
 $Script:ArqHistorico = Join-Path $Script:PastaDados 'historico.json'
 $Script:ArqSenhas    = Join-Path $Script:PastaDados 'senhas.dat'
-$Script:Versao       = '1.1.0'
+$Script:Versao       = Get-VersaoApp
 $Script:PortaPainel  = 47990
 $Script:PortaHttp    = 47989
-$Script:OpcoesRes    = @('Nativa do cliente', '1920x1080', '2560x1440')
+$Script:OpcoesRes    = @((T 'c.res_nativa'), '1920x1080', '2560x1440')
 $Script:OpcoesFps    = @('60', '120')
 $Script:Mapa         = @{}   # texto exibido -> valor (IP) a usar
+$Script:ModoDemo     = [bool]$Demo
+$Script:TextoEstePc  = ''    # "nome (IP)" para o botao Copiar
 
 # ------------------------------------------------------------ utilitários
 function Invoke-Capturar {
@@ -44,20 +58,12 @@ function Invoke-Capturar {
     return $res
 }
 
-function Get-TailscaleExe {
-    foreach ($c in @((Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'), (Join-Path ${env:ProgramFiles(x86)} 'Tailscale\tailscale.exe'))) {
-        if ($c -and (Test-Path $c)) { return $c }
-    }
-    $cmd = Get-Command tailscale -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    return $null
-}
-
 # Converte o JSON de "tailscale status --json" em objeto simples.
 # Estado: Running | NeedsLogin | Stopped | ... | Indisponivel (JSON ilegível)
+# NomeEsteMicro/IpEsteMicro = "Self" (este PC).
 function ConvertFrom-TailscaleStatus {
     param([string]$Json)
-    $vazio = [pscustomobject]@{ Estado = 'Indisponivel'; Peers = @(); NomeEsteMicro = $null }
+    $vazio = [pscustomobject]@{ Estado = 'Indisponivel'; Peers = @(); NomeEsteMicro = $null; IpEsteMicro = $null }
     if ([string]::IsNullOrWhiteSpace($Json)) { return $vazio }
     try { $o = $Json | ConvertFrom-Json } catch { return $vazio }
     $peers = @()
@@ -72,20 +78,21 @@ function ConvertFrom-TailscaleStatus {
             $on = ($p.Online -eq $true)
             $peers += [pscustomobject]@{
                 HostName = $nome; IP = $ip; Valor = $valor; Online = $on
-                Texto = ('{0}  —  {1}  —  {2}' -f $nome, $(if ($ip) { $ip } else { $dns }), $(if ($on) { 'online' } else { 'offline' }))
+                Texto = ('{0}  —  {1}  —  {2}' -f $nome, $(if ($ip) { $ip } else { $dns }), $(if ($on) { T 'c.online' } else { T 'c.offline' }))
             }
         }
     }
     $peers = @($peers | Sort-Object @{ Expression = { -not $_.Online } }, HostName)
-    return [pscustomobject]@{ Estado = [string]$o.BackendState; Peers = $peers; NomeEsteMicro = [string]$o.Self.HostName }
+    $self = Get-SelfTailscale $o
+    return [pscustomobject]@{ Estado = [string]$o.BackendState; Peers = $peers; NomeEsteMicro = $self.Nome; IpEsteMicro = $self.IP }
 }
 
 function Get-TailscaleStatus {
     $exe = Get-TailscaleExe
-    if (-not $exe) { return [pscustomobject]@{ Estado = 'NaoInstalado'; Peers = @(); NomeEsteMicro = $null } }
+    if (-not $exe) { return [pscustomobject]@{ Estado = 'NaoInstalado'; Peers = @(); NomeEsteMicro = $null; IpEsteMicro = $null } }
     $r = Invoke-Capturar -Exe $exe -Argumentos 'status --json' -TimeoutSeg 15
     if ($r.Expirou -or [string]::IsNullOrWhiteSpace($r.Saida) -or $r.Saida.TrimStart()[0] -ne '{') {
-        return [pscustomobject]@{ Estado = 'Parado'; Peers = @(); NomeEsteMicro = $null }
+        return [pscustomobject]@{ Estado = 'Parado'; Peers = @(); NomeEsteMicro = $null; IpEsteMicro = $null }
     }
     return ConvertFrom-TailscaleStatus -Json $r.Saida
 }
@@ -195,6 +202,7 @@ function Test-MoonlightPareado {
 function Write-LogConectar {
     # Log de diagnóstico do pareamento: %LOCALAPPDATA%\AcessoRemoto\conectar.log (nunca grava senha).
     param([string]$Texto)
+    if ($Script:ModoDemo) { return }
     try {
         $d = Join-Path $env:LOCALAPPDATA 'AcessoRemoto'
         if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force $d | Out-Null }
@@ -341,7 +349,7 @@ function Send-PinSunshine {
         $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers (New-CabecalhoBasic $Usuario $Senha) -ContentType 'application/json' -Body $corpo -TimeoutSec 15
         Write-LogConectar ("resposta do POST: " + ($resp | ConvertTo-Json -Compress -Depth 4))
         if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = ''; Senha = $false } }
-        return [pscustomobject]@{ Ok = $false; Erro = 'O Sunshine do outro PC recusou o PIN.'; Senha = $false }
+        return [pscustomobject]@{ Ok = $false; Erro = (T 'c.p_recusou_pin'); Senha = $false }
     } catch {
         $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
         Write-LogConectar ("erro no POST /api/pin (HTTP {0}): {1} {2}" -f $cod, $_.Exception.Message, $_.ErrorDetails.Message)
@@ -354,21 +362,21 @@ function Show-Credenciais {
     # Retorna @{Usuario;Senha;Lembrar} ou $null (cancelou). Usuario padrão: acesso.
     param([string]$HostAlvo, [string]$Aviso = '')
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = "Senha de acesso de $HostAlvo"
+    $f.Text = (T 'c.cred_titulo' $HostAlvo)
     $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
     $f.ClientSize = New-Object Drawing.Size(420, 220); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = "Digite a senha de acesso do PC $HostAlvo (a que foi escolhida ao instalar o pacote nele)."
+    $l.Text = (T 'c.cred_intro' $HostAlvo)
     $l.SetBounds(16, 12, 388, 44)
     $la = New-Object System.Windows.Forms.Label; $la.ForeColor = [Drawing.Color]::FromArgb(190, 30, 45); $la.Text = $Aviso; $la.SetBounds(16, 58, 388, 22)
-    $lu = New-Object System.Windows.Forms.Label; $lu.Text = 'Usuário'; $lu.SetBounds(16, 90, 100, 22); $lu.Visible = $false
+    $lu = New-Object System.Windows.Forms.Label; $lu.Text = (T 'c.cred_usuario'); $lu.SetBounds(16, 90, 100, 22); $lu.Visible = $false
     $tu = New-Object System.Windows.Forms.TextBox; $tu.SetBounds(120, 87, 284, 26); $tu.Text = 'acesso'; $tu.Visible = $false
-    $ls = New-Object System.Windows.Forms.Label; $ls.Text = 'Senha de acesso'; $ls.SetBounds(16, 90, 100, 22)
+    $ls = New-Object System.Windows.Forms.Label; $ls.Text = (T 'c.cred_senha'); $ls.SetBounds(16, 90, 100, 22)
     $ts = New-Object System.Windows.Forms.TextBox; $ts.SetBounds(120, 87, 284, 26); $ts.UseSystemPasswordChar = $true
-    $lem = New-Object System.Windows.Forms.CheckBox; $lem.Text = 'Lembrar neste PC'; $lem.Checked = $true; $lem.SetBounds(120, 120, 284, 24)
-    $lk = New-Object System.Windows.Forms.LinkLabel; $lk.Text = 'usar outro usuário'; $lk.Font = New-Object Drawing.Font('Segoe UI', 8.5); $lk.SetBounds(16, 176, 130, 20)
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Conectar'; $ok.SetBounds(228, 168, 84, 32); $ok.DialogResult = 'OK'
-    $ca = New-Object System.Windows.Forms.Button; $ca.Text = 'Cancelar'; $ca.SetBounds(320, 168, 84, 32); $ca.DialogResult = 'Cancel'
+    $lem = New-Object System.Windows.Forms.CheckBox; $lem.Text = (T 'c.cred_lembrar'); $lem.Checked = $true; $lem.SetBounds(120, 120, 284, 24)
+    $lk = New-Object System.Windows.Forms.LinkLabel; $lk.Text = (T 'c.cred_outro_usuario'); $lk.Font = New-Object Drawing.Font('Segoe UI', 8.5); $lk.SetBounds(16, 176, 150, 20)
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = (T 'c.cred_botao'); $ok.SetBounds(228, 168, 84, 32); $ok.DialogResult = 'OK'
+    $ca = New-Object System.Windows.Forms.Button; $ca.Text = (T 'g.cancelar'); $ca.SetBounds(320, 168, 84, 32); $ca.DialogResult = 'Cancel'
     $f.Controls.AddRange(@($l, $la, $lu, $tu, $ls, $ts, $lem, $lk, $ok, $ca))
     $f.AcceptButton = $ok; $f.CancelButton = $ca
     $lk.Add_LinkClicked({
@@ -443,33 +451,33 @@ function Invoke-Pareamento {
             if ($null -eq $cred) { Write-LogConectar 'usuario cancelou'; return [pscustomobject]@{ Ok = $false; Erro = '' } }
             $lembrada = $false
         }
-        & $Status 'Verificando a senha de acesso...'
+        & $Status (T 'c.p_verificando_senha')
         $g = Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha
         Write-LogConectar ("verificacao da senha: usuario={0} estado={1} {2}" -f $cred.Usuario, $g.Estado, $g.Detalhe)
         if ($g.Estado -eq 'senha') {
             if ($lembrada) { Remove-SenhaLembrada -HostAlvo $HostAlvo; Write-LogConectar 'senha lembrada apagada (401)' }
-            $aviso = 'Senha incorreta. Tente de novo.'; $cred = $null; continue
+            $aviso = (T 'c.p_senha_incorreta_tente'); $cred = $null; continue
         }
         break
     }
-    if (-not $cred) { return (& $falha 'Senha incorreta.') }
-    if ($g.Estado -eq 'erro') { return (& $falha ("Não consegui falar com o painel do Sunshine de $HostAlvo (porta $($Script:PortaPainel)): " + $g.Detalhe)) }
+    if (-not $cred) { return (& $falha (T 'c.p_senha_incorreta')) }
+    if ($g.Estado -eq 'erro') { return (& $falha (T 'c.p_sem_painel' $HostAlvo $Script:PortaPainel $g.Detalhe)) }
 
     # 2) inicia o pair e espera o pedido aparecer no host
     $par = $null
     try {
-        & $Status 'Pedindo o pareamento ao outro PC...'
+        & $Status (T 'c.p_pedindo')
         $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
         $reinicios = 0; $alvo = $null; $semLista = ($g.Estado -eq 'semlista'); $n = 0
         $limite = (Get-Date).AddSeconds(30)
         $meus = Get-MeusIps
         Write-LogConectar ("meus IPs: " + ($meus -join ','))
         while (-not $alvo -and -not $semLista) {
-            if ((Get-Date) -gt $limite) { return (& $falha 'O pedido de pareamento não apareceu no Sunshine do outro PC em 30 segundos.') }
+            if ((Get-Date) -gt $limite) { return (& $falha (T 'c.p_pedido_nao_apareceu')) }
             if ($par.Proc.HasExited) {
                 $cod = $par.Proc.ExitCode
                 Write-LogConectar ("pair saiu antes do PIN (codigo {0}): {1}" -f $cod, (Get-SaidaPar $par))
-                if ($reinicios -ge 1) { return (& $falha ("O Moonlight encerrou o pedido de pareamento (código $cod).")) }
+                if ($reinicios -ge 1) { return (& $falha (T 'c.p_encerrou' $cod)) }
                 $reinicios++
                 Stop-ParMoonlight $par
                 $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
@@ -479,7 +487,7 @@ function Invoke-Pareamento {
             $n++
             $g = Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha
             Write-LogConectar ("polling {0}: estado={1} pedidos={2} enderecos=[{3}] {4}" -f $n, $g.Estado, @($g.Pedidos).Count, ((@($g.Pedidos) | ForEach-Object { $_.address }) -join ','), $g.Detalhe)
-            if ($g.Estado -eq 'senha') { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha 'Senha incorreta.') }
+            if ($g.Estado -eq 'senha') { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha (T 'c.p_senha_incorreta')) }
             if ($g.Estado -eq 'semlista') { $semLista = $true; break }
             if ($g.Estado -eq 'ok') { $alvo = Select-PedidoPendente -Pedidos $g.Pedidos -MeusIps $meus; if ($alvo) { break } }
             Wait-ComDoEvents 1000
@@ -487,22 +495,22 @@ function Invoke-Pareamento {
         if ($semLista) { Write-LogConectar 'host sem lista de pedidos (Sunshine antigo): POST sem pairing_id'; Wait-ComDoEvents 2000 }
 
         # 3) envia o PIN
-        & $Status 'Enviando o PIN ao outro PC...'
+        & $Status (T 'c.p_enviando')
         $idPedido = if ($alvo) { [string]$alvo.id } else { '' }
         $r = Send-PinSunshine -HostAlvo $HostAlvo -Pin $pin -Usuario $cred.Usuario -Senha $cred.Senha -NomeMicro $env:COMPUTERNAME -PairingId $idPedido
         if (-not $r.Ok) {
-            if ($r.Senha) { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha 'Senha incorreta.') }
+            if ($r.Senha) { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha (T 'c.p_senha_incorreta')) }
             return (& $falha $r.Erro)
         }
         if ($cred.Lembrar -and -not $lembrada) { [void](Save-SenhaLembrada -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha) }
 
         # 4) espera o Moonlight confirmar
-        & $Status 'Finalizando o pareamento...'
+        & $Status (T 'c.p_finalizando')
         $terminou = Wait-Processo -Proc $par.Proc -TimeoutSeg 30
-        if (-not $terminou) { return (& $falha 'O Moonlight não confirmou o pareamento em 30 segundos.') }
+        if (-not $terminou) { return (& $falha (T 'c.p_nao_confirmou')) }
         $cod = $par.Proc.ExitCode
         Write-LogConectar ("Moonlight pair terminou: codigo {0}; saida: {1}" -f $cod, (Get-SaidaPar $par))
-        if ($cod -ne 0) { return (& $falha ("O Moonlight não conseguiu parear (código $cod).")) }
+        if ($cod -ne 0) { return (& $falha (T 'c.p_nao_parear' $cod)) }
         return [pscustomobject]@{ Ok = $true; Erro = '' }
     } finally { Stop-ParMoonlight $par }
 }
@@ -520,49 +528,67 @@ function New-JanelaConectar {
     $azul = [Drawing.Color]::FromArgb(31, 111, 235)
     $fonte = New-Object Drawing.Font('Segoe UI', 10)
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = 'Conectar a outro PC'
+    $f.Text = (T 'c.janela_titulo')
     $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(520, 440); $f.Font = $fonte
+    $f.ClientSize = New-Object Drawing.Size(520, 548); $f.Font = $fonte
     $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
 
     $topo = New-Object System.Windows.Forms.Panel; $topo.Dock = 'Top'; $topo.Height = 74; $topo.BackColor = $azul
-    $t1 = New-Object System.Windows.Forms.Label; $t1.Text = 'Conectar a outro PC'; $t1.ForeColor = 'White'
+    $t1 = New-Object System.Windows.Forms.Label; $t1.Text = (T 'c.janela_titulo'); $t1.ForeColor = 'White'
     $t1.Font = New-Object Drawing.Font('Segoe UI Semibold', 17); $t1.SetBounds(20, 10, 480, 34)
-    $t2 = New-Object System.Windows.Forms.Label; $t2.Text = 'Acesso remoto seguro via Tailscale'; $t2.ForeColor = [Drawing.Color]::FromArgb(220, 232, 255)
+    $t2 = New-Object System.Windows.Forms.Label; $t2.Text = (T 'c.subtitulo'); $t2.ForeColor = [Drawing.Color]::FromArgb(220, 232, 255)
     $t2.SetBounds(22, 44, 480, 22)
     $topo.Controls.AddRange(@($t1, $t2))
 
-    $lh = New-Object System.Windows.Forms.Label; $lh.Text = 'PC de destino'; $lh.SetBounds(24, 92, 300, 22)
+    $lh = New-Object System.Windows.Forms.Label; $lh.Text = (T 'c.lbl_destino'); $lh.SetBounds(24, 92, 300, 22)
     $cbHost = New-Object System.Windows.Forms.ComboBox; $cbHost.DropDownStyle = 'DropDown'; $cbHost.SetBounds(24, 116, 380, 28)
-    $btAtu = New-Object System.Windows.Forms.Button; $btAtu.Text = 'Atualizar'; $btAtu.SetBounds(414, 114, 82, 30); $btAtu.FlatStyle = 'System'
+    $btAtu = New-Object System.Windows.Forms.Button; $btAtu.Text = (T 'c.btn_atualizar'); $btAtu.SetBounds(414, 114, 82, 30); $btAtu.FlatStyle = 'System'
     $dica = New-Object System.Windows.Forms.Label; $dica.ForeColor = [Drawing.Color]::Gray
-    $dica.Text = 'Escolha na lista ou digite o nome / IP Tailscale (100.x.x.x) do outro PC.'; $dica.SetBounds(24, 148, 480, 22)
+    $dica.Text = (T 'c.dica'); $dica.SetBounds(24, 148, 480, 22)
 
-    $lr = New-Object System.Windows.Forms.Label; $lr.Text = 'Resolução'; $lr.SetBounds(24, 186, 220, 22)
+    $lr = New-Object System.Windows.Forms.Label; $lr.Text = (T 'c.lbl_res'); $lr.SetBounds(24, 186, 220, 22)
     $cbRes = New-Object System.Windows.Forms.ComboBox; $cbRes.DropDownStyle = 'DropDownList'; $cbRes.SetBounds(24, 210, 232, 28)
     [void]$cbRes.Items.AddRange($Script:OpcoesRes)
-    $lf = New-Object System.Windows.Forms.Label; $lf.Text = 'Quadros por segundo (FPS)'; $lf.SetBounds(276, 186, 220, 22)
+    $lf = New-Object System.Windows.Forms.Label; $lf.Text = (T 'c.lbl_fps'); $lf.SetBounds(276, 186, 220, 22)
     $cbFps = New-Object System.Windows.Forms.ComboBox; $cbFps.DropDownStyle = 'DropDownList'; $cbFps.SetBounds(276, 210, 220, 28)
     [void]$cbFps.Items.AddRange($Script:OpcoesFps)
 
-    $btCon = New-Object System.Windows.Forms.Button; $btCon.Text = 'Conectar'; $btCon.SetBounds(24, 262, 472, 48)
+    $btCon = New-Object System.Windows.Forms.Button; $btCon.Text = (T 'c.btn_conectar'); $btCon.SetBounds(24, 262, 472, 48)
     $btCon.FlatStyle = 'Flat'; $btCon.BackColor = $azul; $btCon.ForeColor = 'White'; $btCon.FlatAppearance.BorderSize = 0
     $btCon.Font = New-Object Drawing.Font('Segoe UI Semibold', 12); $btCon.Cursor = 'Hand'
 
-    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 326, 472, 96); $st.ForeColor = [Drawing.Color]::FromArgb(60, 60, 60)
-    $f.Controls.AddRange(@($topo, $lh, $cbHost, $btAtu, $dica, $lr, $cbRes, $lf, $cbFps, $btCon, $st))
+    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 322, 472, 84); $st.ForeColor = [Drawing.Color]::FromArgb(60, 60, 60)
+
+    # bloco "Este PC"
+    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'c.grp_este_pc'); $gb.SetBounds(24, 414, 472, 90)
+    $lEste = New-Object System.Windows.Forms.Label; $lEste.SetBounds(14, 24, 444, 24); $lEste.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
+    $btCop = New-Object System.Windows.Forms.Button; $btCop.Text = (T 'g.copiar'); $btCop.SetBounds(14, 52, 130, 28); $btCop.FlatStyle = 'System'; $btCop.Enabled = $false
+    $btSen = New-Object System.Windows.Forms.Button; $btSen.Text = (T 'c.btn_trocar_senha'); $btSen.SetBounds(152, 52, 230, 28); $btSen.FlatStyle = 'System'
+    $gb.Controls.AddRange(@($lEste, $btCop, $btSen))
+
+    $lkAtu = New-Object System.Windows.Forms.LinkLabel; $lkAtu.SetBounds(24, 514, 472, 22); $lkAtu.Visible = $false
+
+    $f.Controls.AddRange(@($topo, $lh, $cbHost, $btAtu, $dica, $lr, $cbRes, $lf, $cbFps, $btCon, $st, $gb, $lkAtu))
     $f.AcceptButton = $btCon
 
-    $Script:UI = @{ Form = $f; Host = $cbHost; Res = $cbRes; Fps = $cbFps; Conectar = $btCon; Atualizar = $btAtu; Status = $st; Azul = $azul }
+    $Script:UI = @{ Form = $f; Host = $cbHost; Res = $cbRes; Fps = $cbFps; Conectar = $btCon; Atualizar = $btAtu; Status = $st; Azul = $azul
+                    EstePc = $lEste; Copiar = $btCop; TrocarSenha = $btSen; LinkAtualizacao = $lkAtu }
 
-    $hist = Get-Historico
-    $cbRes.SelectedItem = $hist.Resolucao; if ($cbRes.SelectedIndex -lt 0) { $cbRes.SelectedIndex = 0 }
-    $cbFps.SelectedItem = $hist.Fps;       if ($cbFps.SelectedIndex -lt 0) { $cbFps.SelectedIndex = 0 }
-    $cbHost.Text = $hist.Ultimo
+    if (-not $Script:ModoDemo) {
+        $hist = Get-Historico
+        $cbRes.SelectedItem = $hist.Resolucao; if ($cbRes.SelectedIndex -lt 0) { $cbRes.SelectedIndex = 0 }
+        $cbFps.SelectedItem = $hist.Fps;       if ($cbFps.SelectedIndex -lt 0) { $cbFps.SelectedIndex = 0 }
+        $cbHost.Text = $hist.Ultimo
+    } else { $cbRes.SelectedIndex = 0; $cbFps.SelectedIndex = 0 }
 
-    $btAtu.Add_Click({ try { Update-Peers } catch { Set-StatusUI ('Erro ao atualizar: ' + $_.Exception.Message) 'erro' } })
+    $btAtu.Add_Click({ try { Update-Peers } catch { Set-StatusUI ((T 'c.erro_atualizar') + ' ' + $_.Exception.Message) 'erro' } })
     $btCon.Add_Click({ Invoke-Conectar })
-    $f.Add_Shown({ try { Update-Peers } catch { } })
+    $btCop.Add_Click({ Copy-EstePc })
+    $btSen.Add_Click({ Invoke-TrocarSenha })
+    $lkAtu.Add_LinkClicked({ try { Start-Process ([string]$Script:UI.LinkAtualizacao.Tag) } catch { } })
+    if (-not $Script:ModoDemo) {
+        $f.Add_Shown({ try { Update-Peers } catch { }; try { Start-VerificarAtualizacao } catch { } })
+    }
     return $f
 }
 
@@ -574,24 +600,101 @@ function Set-StatusUI {
     [System.Windows.Forms.Application]::DoEvents()
 }
 
-function Update-Peers {
+# Aplica o estado do Tailscale na janela (lista de PCs, bloco "Este PC", mensagem de status).
+function Show-EstadoTailscale {
+    param($Ts, [string]$TextoAtual = '')
     $cb = $Script:UI.Host
-    $textoAtual = $cb.Text
-    $ts = Get-TailscaleStatus
     $Script:Mapa = @{}
     $cb.Items.Clear()
-    foreach ($p in $ts.Peers) { $Script:Mapa[$p.Texto] = $p.Valor; [void]$cb.Items.Add($p.Texto) }
-    foreach ($h in (Get-Historico).Hosts) {
-        if (-not ($ts.Peers | Where-Object { $_.Valor -eq $h -or $_.HostName -eq $h })) { [void]$cb.Items.Add($h) }
+    foreach ($p in $Ts.Peers) { $Script:Mapa[$p.Texto] = $p.Valor; [void]$cb.Items.Add($p.Texto) }
+    if (-not $Script:ModoDemo) {
+        foreach ($h in (Get-Historico).Hosts) {
+            if (-not ($Ts.Peers | Where-Object { $_.Valor -eq $h -or $_.HostName -eq $h })) { [void]$cb.Items.Add($h) }
+        }
     }
-    $cb.Text = $textoAtual
-    switch ($ts.Estado) {
-        'Running'      { if ($ts.Peers.Count -eq 0) { Set-StatusUI 'Tailscale conectado, mas nenhum outro PC apareceu ainda. Instale o pacote no outro PC (mesma conta) ou digite o IP.' } else { Set-StatusUI ('{0} PC(s) na sua rede Tailscale.' -f $ts.Peers.Count) } }
-        'NeedsLogin'   { Set-StatusUI 'O Tailscale está desconectado (precisa fazer login). Abra o ícone do Tailscale e entre na sua conta.' 'erro' }
-        'NaoInstalado' { Set-StatusUI 'O Tailscale não está instalado neste PC. Rode o Instalar.bat do pacote.' 'erro' }
-        'Stopped'      { Set-StatusUI 'O Tailscale está pausado. Abra o ícone do Tailscale e clique em Conectar.' 'erro' }
-        default        { Set-StatusUI 'Não consegui ler o estado do Tailscale. Ele está aberto e conectado?' 'erro' }
+    $cb.Text = $TextoAtual
+    # bloco "Este PC"
+    if ($Ts.NomeEsteMicro -and $Ts.IpEsteMicro) {
+        $Script:TextoEstePc = '{0} ({1})' -f $Ts.NomeEsteMicro, $Ts.IpEsteMicro
+        $Script:UI.EstePc.Text = ('{0}   {1}   {2}' -f $Ts.NomeEsteMicro, [char]0x2014, $Ts.IpEsteMicro)
+        $Script:UI.Copiar.Enabled = $true
+    } else {
+        $Script:TextoEstePc = ''
+        $Script:UI.EstePc.Text = (T 'c.estepc_indisponivel')
+        $Script:UI.Copiar.Enabled = $false
     }
+    $Script:UI.Copiar.Text = (T 'g.copiar')
+    switch ($Ts.Estado) {
+        'Running'      { if ($Ts.Peers.Count -eq 0) { Set-StatusUI (T 'c.peers_nenhum') } else { Set-StatusUI (T 'c.peers_n' $Ts.Peers.Count) } }
+        'NeedsLogin'   { Set-StatusUI (T 'c.ts_login') 'erro' }
+        'NaoInstalado' { Set-StatusUI (T 'c.ts_nao_instalado') 'erro' }
+        'Stopped'      { Set-StatusUI (T 'c.ts_pausado') 'erro' }
+        default        { Set-StatusUI (T 'c.ts_ilegivel') 'erro' }
+    }
+}
+
+function Update-Peers {
+    $ts = Get-TailscaleStatus
+    Show-EstadoTailscale -Ts $ts -TextoAtual $Script:UI.Host.Text
+}
+
+function Copy-EstePc {
+    if (-not $Script:TextoEstePc) { return }
+    try { [System.Windows.Forms.Clipboard]::SetText($Script:TextoEstePc) }
+    catch { try { $Script:TextoEstePc | & "$env:SystemRoot\System32\clip.exe" } catch { return } }
+    $Script:UI.Copiar.Text = (T 'g.copiado')
+}
+
+# Eleva e roda "instalar.ps1 -SoSenha" (so a janela de senha + aplicar).
+function Invoke-TrocarSenha {
+    $inst = Join-Path $Script:DirApp 'instalar.ps1'
+    if (-not (Test-Path $inst)) { Set-StatusUI (T 'c.senha_nao_instalada') 'erro'; return }
+    try {
+        $a = '-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" -SoSenha -Idioma {1}' -f $inst, $Script:IdiomaAtual
+        Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $a -Verb RunAs
+        Set-StatusUI (T 'c.senha_abrindo')
+    } catch { Set-StatusUI (T 'c.senha_uac') 'erro' }
+}
+
+# Aviso de versao nova: consulta a API do GitHub em segundo plano; qualquer falha e silenciosa.
+function Start-VerificarAtualizacao {
+    $url = 'https://api.github.com/repos/{0}/releases/latest' -f $Script:RepoGitHub
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($u)
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-RestMethod -Uri $u -Headers @{ 'User-Agent' = 'AcessoRemoto' } -TimeoutSec 5
+        } catch { $null }
+    }).AddArgument($url)
+    $Script:Atu = @{ Ps = $ps; Async = $ps.BeginInvoke(); Inicio = Get-Date }
+    $tm = New-Object System.Windows.Forms.Timer
+    $tm.Interval = 700
+    $Script:Atu.Timer = $tm
+    $tm.Add_Tick({
+        try {
+            $a = $Script:Atu
+            $expirou = (((Get-Date) - $a.Inicio).TotalSeconds -gt 15)
+            if ($a.Async.IsCompleted -or $expirou) {
+                $Script:Atu.Timer.Stop()
+                if ($a.Async.IsCompleted) {
+                    $res = @($a.Ps.EndInvoke($a.Async))
+                    $aviso = Get-AvisoAtualizacao -Release ($res | Select-Object -First 1) -VersaoLocal $Script:Versao
+                    if ($aviso) { Show-AvisoAtualizacao $aviso }
+                }
+                $a.Ps.Dispose()
+            }
+        } catch { try { $Script:Atu.Timer.Stop() } catch { } }
+    })
+    $tm.Start()
+}
+
+function Show-AvisoAtualizacao {
+    param($Aviso)
+    $l = $Script:UI.LinkAtualizacao
+    $l.Text = (T 'c.nova_versao' $Aviso.Versao)
+    $l.Tag = $Aviso.Url
+    $l.Visible = $true
 }
 
 function Invoke-Conectar {
@@ -599,51 +702,66 @@ function Invoke-Conectar {
     $ui.Conectar.Enabled = $false
     try {
         $texto = $ui.Host.Text.Trim()
-        if (-not $texto) { Set-StatusUI 'Digite o nome ou o IP do PC de destino.' 'erro'; return }
+        if (-not $texto) { Set-StatusUI (T 'c.digite_host') 'erro'; return }
         $alvo = if ($Script:Mapa.ContainsKey($texto)) { $Script:Mapa[$texto] } else { $texto }
         $res = [string]$ui.Res.SelectedItem; $fps = [string]$ui.Fps.SelectedItem
 
         $moon = Find-Moonlight
-        if (-not $moon) { Set-StatusUI 'O Moonlight não está instalado neste PC. Rode o Instalar.bat do pacote.' 'erro'; return }
+        if (-not $moon) { Set-StatusUI (T 'c.sem_moonlight') 'erro'; return }
 
         if (Test-AlvoTailscale $alvo) {
             $ts = Get-TailscaleStatus
-            if ($ts.Estado -ne 'Running') { Set-StatusUI 'O Tailscale está desconectado. Abra o ícone do Tailscale, entre na sua conta e tente de novo.' 'erro'; return }
+            if ($ts.Estado -ne 'Running') { Set-StatusUI (T 'c.ts_desconectado') 'erro'; return }
         }
 
-        Set-StatusUI "Procurando $alvo ..."
+        Set-StatusUI (T 'c.procurando' $alvo)
         if (-not (Test-HostAlcancavel -HostAlvo $alvo -Porta $Script:PortaHttp)) {
-            Set-StatusUI "Não consegui falar com $alvo. O outro PC pode estar desligado/offline, sem o Sunshine rodando, ou o nome/IP está errado." 'erro'; return
+            Set-StatusUI (T 'c.sem_resposta' $alvo) 'erro'; return
         }
 
-        Set-StatusUI 'Verificando o pareamento...'
+        Set-StatusUI (T 'c.verificando_pareamento')
         if (-not (Test-MoonlightPareado -Exe $moon -HostAlvo $alvo)) {
             $r = Invoke-Pareamento -Exe $moon -HostAlvo $alvo -Status { param($m) Set-StatusUI $m }
             if ($r.Ok -and -not (Test-MoonlightPareado -Exe $moon -HostAlvo $alvo)) {
-                $r = [pscustomobject]@{ Ok = $false; Erro = 'O Moonlight não reconheceu o pareamento depois de concluir.' }
+                $r = [pscustomobject]@{ Ok = $false; Erro = (T 'c.nao_reconheceu') }
                 Write-LogConectar ('FALHA: ' + $r.Erro)
             }
             if (-not $r.Ok) {
-                if (-not $r.Erro) { Set-StatusUI 'Conexão cancelada.' 'erro'; return }
-                Set-StatusUI ("Não foi possível parear: {0}`nDetalhes em {1}" -f $r.Erro, (Get-ArqLogConectar)) 'erro'; return
+                if (-not $r.Erro) { Set-StatusUI (T 'c.cancelado') 'erro'; return }
+                Set-StatusUI (T 'c.nao_pareou' $r.Erro (Get-ArqLogConectar)) 'erro'; return
             }
-            Set-StatusUI 'Pareado com sucesso.' 'ok'
+            Set-StatusUI (T 'c.pareado_ok') 'ok'
         }
 
         $opc = Get-MoonlightOpcoes -Exe $moon
         $argsMl = Get-MoonlightStreamArgs -HostAlvo $alvo -App 'Desktop' -Resolucao $res -Fps $fps -Opcoes $opc -ResNativa (Get-ResolucaoNativa)
         Save-Historico -HostNovo $texto -Resolucao $res -Fps $fps
-        Set-StatusUI 'Conectando... a tela do outro PC vai abrir em instantes.' 'ok'
+        Set-StatusUI (T 'c.conectando') 'ok'
         Start-Process -FilePath $moon -ArgumentList $argsMl | Out-Null
     } catch {
-        Set-StatusUI ('Erro inesperado: ' + $_.Exception.Message) 'erro'
+        Set-StatusUI ((T 'c.erro_inesperado') + ' ' + $_.Exception.Message) 'erro'
     } finally { $ui.Conectar.Enabled = $true }
+}
+
+# ------------------------------------------------------------ demonstracao (dados ficticios)
+function Invoke-Demo {
+    param([string]$Png)
+    $json = '{"BackendState":"Running","Self":{"HostName":"escritorio","DNSName":"escritorio.exemplo.ts.net.","TailscaleIPs":["100.101.102.103","fd7a:115c:a1e0::1"],"Online":true},' +
+            '"Peer":{"nodekey:aaaa":{"HostName":"casa-sala","DNSName":"casa-sala.exemplo.ts.net.","TailscaleIPs":["100.101.102.104"],"Online":true},' +
+            '"nodekey:bbbb":{"HostName":"notebook","DNSName":"notebook.exemplo.ts.net.","TailscaleIPs":["100.101.102.105"],"Online":false}}}'
+    $ts = ConvertFrom-TailscaleStatus -Json $json
+    $f = New-JanelaConectar
+    Show-EstadoTailscale -Ts $ts -TextoAtual ($ts.Peers[0].Texto)
+    Show-AvisoAtualizacao ([pscustomobject]@{ Versao = '1.3.0'; Url = 'https://github.com/otosco/AcessoRemoto/releases/latest' })
+    if ($Png) { Save-FormPng -Form $f -Caminho $Png; Get-TextosForm $f | ForEach-Object { Write-Output ("TXT: " + $_) }; $f.Dispose(); Write-Output "OK: $Png" }
+    else { [void]$f.ShowDialog() }
 }
 
 if ($SomenteFuncoes) { return }
 
 try {
     Add-Type -AssemblyName System.Windows.Forms
+    if ($Demo) { Invoke-Demo -Png $Captura; return }
     $janela = New-JanelaConectar
     if ($TesteSemJanela) {
         $n = $janela.Controls.Count
@@ -653,6 +771,7 @@ try {
     }
     [void]$janela.ShowDialog()
 } catch {
-    try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show("Erro ao abrir o Conectar:`n" + $_.Exception.Message, 'Conectar a outro PC', 'OK', 'Error') } catch { }
+    if ($Demo -or $TesteSemJanela) { Write-Output ('ERRO: ' + $_.Exception.Message + ' @ ' + $_.ScriptStackTrace); exit 1 }
+    try { Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show(((T 'c.erro_abrir') + "`n" + $_.Exception.Message), (T 'c.janela_titulo'), 'OK', 'Error') } catch { }
     exit 1
 }

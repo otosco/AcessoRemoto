@@ -1,10 +1,22 @@
 ﻿#requires -Version 5.1
-# Gera dist\AcessoRemoto-Setup.exe (IExpress nativo) e dist\AcessoRemoto.zip
+# Gera dist\AcessoRemoto-Setup.exe (IExpress nativo do Windows) e dist\AcessoRemoto.zip.
+# Nao depende de nada deste PC: so de PowerShell 5.1 e do iexpress.exe que vem no Windows.
 $ErrorActionPreference = 'Stop'
 $raiz = $PSScriptRoot
 $src  = Join-Path $raiz 'src'
 $dist = Join-Path $raiz 'dist'
-$versao = '1.1.0'   # manter igual a $Script:Versao em src\instalar.ps1 e src\conectar.ps1
+
+# Versao unica: src\versao.txt (a mesma que o instalador, o Conectar e o desinstalador mostram)
+$arqVersao = Join-Path $src 'versao.txt'
+if (-not (Test-Path $arqVersao)) { throw "Nao achei $arqVersao" }
+$versao = (Get-Content -LiteralPath $arqVersao -Raw).Trim()
+if ($versao -notmatch '^\d+\.\d+\.\d+$') { throw "versao.txt invalida: '$versao' (esperado X.Y.Z)" }
+
+$iexpress = Join-Path $env:SystemRoot 'System32\iexpress.exe'
+if (-not (Test-Path $iexpress)) {
+    throw "iexpress.exe nao encontrado em $iexpress. O build do instalador precisa do IExpress, que vem com o Windows (use um Windows 10/11 completo ou o runner windows-latest do GitHub)."
+}
+
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 # Garante UTF-8 com BOM nos .ps1 (o PowerShell 5.1 precisa disso para acentos)
@@ -23,7 +35,9 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ar_zip_' + [guid]::NewGuid().ToStr
 $pasta = Join-Path $tmp 'AcessoRemoto'
 New-Item -ItemType Directory -Path $pasta -Force | Out-Null
 Copy-Item (Join-Path $src '*') $pasta -Recurse -Force
-Copy-Item (Join-Path $raiz 'README.md') $pasta -Force -ErrorAction SilentlyContinue
+foreach ($extra in 'README.md', 'README.pt-BR.md', 'README.es.md', 'LICENSE') {
+    Copy-Item (Join-Path $raiz $extra) $pasta -Force -ErrorAction SilentlyContinue
+}
 Compress-Archive -Path $pasta -DestinationPath $zip -Force
 Remove-Item $tmp -Recurse -Force
 
@@ -43,7 +57,7 @@ Class=IEXPRESS
 SEDVersion=3
 [Options]
 PackagePurpose=InstallApp
-ShowInstallProgramWindow=0
+ShowInstallProgramWindow=1
 HideExtractAnimation=1
 UseLongFileName=1
 InsideCompressed=0
@@ -78,8 +92,11 @@ $($lista -join "`r`n")
 "@
 $sedPath = Join-Path ([IO.Path]::GetTempPath()) "AcessoRemoto_$PID.SED"
 [IO.File]::WriteAllText($sedPath, $sed, [Text.Encoding]::ASCII)
-$p = Start-Process -FilePath "$env:SystemRoot\System32\iexpress.exe" -ArgumentList "/N /Q $sedPath" -Wait -PassThru -WindowStyle Hidden
+# O IExpress nao aceita o caminho do .SED entre aspas: se houver espacos, usa o nome curto (8.3).
+$sedArg = $sedPath
+if ($sedArg -match '\s') { $sedArg = (New-Object -ComObject Scripting.FileSystemObject).GetFile($sedPath).ShortPath }
+$p = Start-Process -FilePath $iexpress -ArgumentList "/N /Q $sedArg" -Wait -PassThru -WindowStyle Hidden
 Remove-Item $sedPath -Force -ErrorAction SilentlyContinue
 if (-not (Test-Path $exe)) { throw "IExpress nao gerou o exe (codigo $($p.ExitCode))." }
-Write-Host 'Build concluido:' -ForegroundColor Green
+Write-Host "Build $versao concluido:" -ForegroundColor Green
 Get-ChildItem $dist | ForEach-Object { '{0,-28} {1,10:N0} bytes' -f $_.Name, $_.Length }

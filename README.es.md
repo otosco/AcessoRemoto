@@ -1,0 +1,166 @@
+# Acesso Remoto
+
+[English](README.md) · [Português](README.pt-BR.md) · **Español**
+
+Accede a tus PCs con Windows desde cualquier lugar, con la fluidez de un juego y el inicio de sesión de un AnyDesk: **elige el PC, escribe la contraseña y listo.**
+
+Gratuito, sin licencia y sin servidor de terceros en medio de tu imagen. Por debajo usa tres programas de código abierto:
+
+| Programa | Función |
+|---|---|
+| [Sunshine](https://github.com/LizardByte/Sunshine) | Transmite la pantalla de este PC (usa la tarjeta de vídeo: NVIDIA, AMD o Intel) |
+| [Moonlight](https://moonlight-stream.org) | Muestra la pantalla del otro PC y envía ratón y teclado |
+| [Tailscale](https://tailscale.com) | Crea una red privada y cifrada entre tus PCs, sin abrir puertos en el router |
+
+El programa habla **portugués (Brasil), inglés y español** y elige solo el idioma de tu Windows.
+
+![Ventana de Conectar](docs/img/es/conectar.png)
+
+---
+
+## Antes de empezar
+
+- Windows 10 u 11 (64 bits) con permiso de administrador.
+- Una cuenta gratuita de **Tailscale** (puedes entrar con Google, Microsoft o GitHub). **Usa la misma cuenta en todos tus PCs.**
+
+## 1. Instalar (en cada PC)
+
+1. Descarga **`AcessoRemoto-Setup.exe`** desde la [última release](https://github.com/otosco/AcessoRemoto/releases/latest) y haz doble clic.
+2. Windows pedirá permiso de administrador: acéptalo.
+3. En la ventana de instalación, deja **Monitor virtual** sin marcar, salvo que vayas a usar el PC con el monitor apagado (instala un controlador extra, por eso es una opción avanzada).
+4. Haz clic en **Instalar** y sigue los pasos. Cuando lo pida, **inicia sesión en Tailscale**: el navegador se abre solo, y la ventana también muestra el enlace.
+5. Elige una **contraseña de acceso** para **este PC** (mínimo 6 caracteres). Es la que escribirás para entrar en él desde otro lugar.
+6. La pantalla final muestra el **nombre y la IP de Tailscale de este PC** (con botón **Copiar**). Anótalos.
+
+| Opciones | Progreso |
+|---|---|
+| ![Opciones de instalación](docs/img/es/instalador-opcoes.png) | ![Progreso de la instalación](docs/img/es/instalador-progresso.png) |
+
+| Contraseña de acceso | Terminado |
+|---|---|
+| ![Ventana de la contraseña de acceso](docs/img/es/senha.png) | ![Instalación completada](docs/img/es/instalador-final.png) |
+
+> Puedes ejecutar el instalador de nuevo sin miedo: no duplica nada. Ejecutarlo otra vez también es la forma de **actualizar** a una versión nueva. Para cambiar solo la contraseña, usa **Cambiar contraseña de acceso** en la ventana de Conectar (ver abajo).
+
+### "Windows protegió su PC" (SmartScreen)
+
+La primera vez que abras el `.exe`, Windows puede mostrar una pantalla azul **"Windows protegió su PC"**. Ocurre porque el archivo no tiene una firma digital de pago (cuesta cientos de dólares al año), no porque haya algo mal. Para continuar:
+
+1. Haz clic en **Más información**.
+2. Haz clic en **Ejecutar de todas formas**.
+
+Si quieres estar seguro de que el archivo es el publicado aquí, comprueba su huella SHA-256. La página de la release muestra el valor esperado. En PowerShell, en la carpeta donde lo descargaste:
+
+```powershell
+Get-FileHash .\AcessoRemoto-Setup.exe -Algorithm SHA256
+```
+
+El `Hash` que aparece debe ser idéntico al SHA-256 de las notas de la release. Si es distinto, no ejecutes el archivo.
+
+## 2. Conectar
+
+1. Abre **"Conectar a otro PC"** (icono en el Escritorio).
+2. Elige el PC en la lista (muestra cuáles están en línea).
+3. Escribe la **contraseña de acceso de ese PC** y deja marcado **"Recordar en este PC"**.
+4. Haz clic en **Conectar**. Se abre la pantalla del otro PC.
+
+La primera vez se empareja solo, en unos segundos. Las siguientes, basta con elegir el PC y hacer clic en Conectar.
+
+**Atajos durante la conexión (Moonlight):**
+
+| Atajo | Qué hace |
+|---|---|
+| `Ctrl + Alt + Shift + Q` | Desconectar |
+| `Ctrl + Alt + Shift + Z` | Soltar el ratón y el teclado |
+| `Ctrl + Alt + Shift + X` | Alternar pantalla completa / ventana |
+| `Ctrl + Alt + Shift + S` | Mostrar estadísticas (latencia, FPS) |
+
+### El panel "Este PC"
+
+En la parte inferior de la ventana de Conectar:
+
+- **Este PC**: nombre e IP de Tailscale, con botón **Copiar** (copia `nombre (IP)`, útil para enviar a un amigo).
+- **Cambiar contraseña de acceso**: pide permiso de administrador y abre la ventana de contraseña. La contraseña se aplica y se comprueba por ti (tarda hasta un minuto y medio, porque Sunshine se reinicia).
+- **Aviso de actualización**: cuando sale una versión nueva, aparece un enlace abajo ("Nueva versión X disponible"). Solo consulta la página pública de releases de GitHub; sin internet, no pasa nada.
+
+## 3. Usar con amigos o familia
+
+Cada persona instala en sus propios PCs, con su **propia cuenta de Tailscale** y sus **propias contraseñas**. Entre cuentas distintas los PCs no se ven. Es a propósito.
+
+Para dejar que un amigo acceda a **un** PC tuyo:
+
+1. Entra en [login.tailscale.com/admin/machines](https://login.tailscale.com/admin/machines).
+2. En el PC que quieres prestar, haz clic en **⋯ → Share** y envía la invitación a tu amigo.
+3. Tu amigo acepta y tu PC aparece en su lista de Conectar.
+4. Pásale la **contraseña de acceso** de ese PC.
+
+Solo ve **ese** PC, no el resto de tu red. Para cortar el acceso, quita el uso compartido en el mismo lugar y cambia la contraseña de acceso.
+
+## Desde el móvil (iPhone o Android)
+
+1. Instala las apps **Tailscale** y **Moonlight** e inicia sesión en Tailscale con la misma cuenta.
+2. En Moonlight, toca **+** y escribe la IP de Tailscale del PC (`100.x.x.x`, aparece en la app de Tailscale).
+3. Moonlight muestra un PIN. En el navegador del móvil abre `https://<IP del PC>:47990/pin`, entra con el usuario **`acesso`** y la contraseña de acceso, escribe el PIN y un nombre cualquiera.
+
+Esto se hace una sola vez por dispositivo.
+
+---
+
+## ¿Es seguro?
+
+- **Dos barreras.** Para llegar a tu PC, la persona debe estar en tu red de Tailscale (solo tus dispositivos y quien tú compartas) **y** saber la contraseña de acceso de ese PC.
+- **Nada expuesto a internet.** No abre puertos en el router. El panel de Sunshine solo responde al propio PC y a la red de Tailscale (hay una regla en el Firewall de Windows para eso).
+- **Todo cifrado.** Tailscale crea un túnel cifrado (WireGuard) directo entre los PCs, y el emparejamiento usa certificados.
+- **Contraseña protegida.** La contraseña recordada en Conectar queda cifrada por Windows (DPAPI) y solo se abre en tu usuario. Ningún registro guarda contraseñas.
+- **Este repositorio no guarda ningún dato** de quien instala: nombre, IP, cuenta y contraseña quedan solo en los PCs de cada uno. Las capturas de aquí usan nombres e IPs inventados.
+
+**Recomendaciones:** usa una contraseña de acceso distinta de la de Windows, no compartas tu cuenta de Tailscale y cambia la contraseña de acceso si alguien ya no debe entrar.
+
+---
+
+## Problemas comunes
+
+| Síntoma | Qué hacer |
+|---|---|
+| El PC no aparece en la lista | Debe estar encendido y con sesión en Tailscale con la **misma cuenta** (o compartido contigo). Haz clic en **Actualizar**. |
+| "Contraseña incorrecta" | Revisa la contraseña de acceso **del otro PC**. Si la olvidaste, abre Conectar en ese PC y usa **Cambiar contraseña de acceso**. |
+| "No pude comunicarme con…" | El otro PC está apagado, sin internet o con Tailscale desconectado (icono de Tailscale junto al reloj). |
+| Imagen entrecortada | En Moonlight, ⚙ → baja la **tasa de bits** (p. ej. 10–20 Mbps) o la resolución. |
+| Pantalla negra con el monitor apagado | Ejecuta el instalador otra vez, marca **Monitor virtual** (avanzado) e instala. |
+| No aparece la ventana del instalador | Ejecuta `Instalar.bat -SemJanela` (del zip) para ver la versión de consola; el registro está en `C:\ProgramData\AcessoRemoto\instalar.log`. |
+
+**Registros (ninguno contiene contraseñas):**
+- Instalador: `C:\ProgramData\AcessoRemoto\instalar.log`
+- Conectar: `%LOCALAPPDATA%\AcessoRemoto\conectar.log`
+
+## Desinstalar
+
+Abre **Configuración → Aplicaciones → Aplicaciones instaladas → Acesso Remoto → Desinstalar**. Una ventana te deja elegir qué quitar:
+
+![Desinstalador](docs/img/es/desinstalador.png)
+
+- **Acesso Remoto** (accesos directos, carpeta del programa, regla de firewall del panel, contraseñas recordadas): siempre.
+- **Sunshine**, **Moonlight** y el **monitor virtual** (si está instalado): marcados por defecto.
+- **Tailscale**: **sin marcar** por defecto, porque quitarlo corta el acceso remoto (y otros programas tuyos pueden usarlo).
+
+Pide confirmación antes de hacer nada.
+
+---
+
+<details>
+<summary>Para quien quiera tocar el código</summary>
+
+- `src/instalar.ps1`: instalador con ventana (winget, servicio, firewall, codificador según la GPU, Tailscale, contraseña de acceso, accesos directos, entrada en "Aplicaciones"). Parámetros: `-SemJanela` (consola), `-MonitorVirtual` / `-SemMonitorVirtual`, `-SenhaAcesso`, `-SoSenha`, `-Idioma pt|en|es`.
+- `src/conectar.ps1`: ventana "Conectar a otro PC" (lista de Tailscale, emparejamiento automático, Moonlight, panel "Este PC", aviso de actualización).
+- `src/desinstalar.ps1`: el desinstalador registrado en Aplicaciones de Windows.
+- `src/idioma.ps1`: traducciones (`T 'clave'`; tablas pt, en, es). `src/comum.ps1`: funciones compartidas. `src/versao.txt`: el número de versión, en un solo lugar.
+- `build.ps1`: genera `dist/AcessoRemoto-Setup.exe` (IExpress, incluido en Windows) y `dist/AcessoRemoto.zip`.
+- `tools/testes.ps1`: pruebas (análisis, claves de idioma, funciones puras, ventanas en modo demo, capturas sin datos reales; `-ComBuild` también genera y abre el exe). `tools/gerar-prints.ps1`: rehace `docs/img` a partir de las ventanas reales con datos inventados (`-Demo`).
+- Releases: envía una etiqueta `vX.Y.Z` igual a la de `src/versao.txt`; `.github/workflows/release.yml` compila el exe y lo publica con su SHA-256.
+
+Solo PowerShell 5.1 y herramientas que ya vienen con Windows; no hace falta instalar nada para compilar.
+</details>
+
+## Licencia
+
+[MIT](LICENSE)
