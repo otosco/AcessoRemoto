@@ -5,11 +5,13 @@
   Parametros:
     -MonitorVirtual      instala o monitor virtual sem perguntar
     -SemMonitorVirtual   pula o monitor virtual sem perguntar
+    -SenhaAcesso <senha> define a "senha de acesso" (usuario fixo "acesso") sem perguntar (uso nao interativo)
     -SomenteFuncoes      so carrega as funcoes (usado nos testes)
 #>
 param(
     [switch]$MonitorVirtual,
     [switch]$SemMonitorVirtual,
+    [string]$SenhaAcesso = '',
     [switch]$SomenteFuncoes
 )
 
@@ -22,7 +24,10 @@ $Script:SunshineDir  = Join-Path $env:ProgramFiles 'Sunshine'
 $Script:SunshineConf = Join-Path $Script:SunshineDir 'config\sunshine.conf'
 $Script:TailscaleExe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
 $Script:DestinoApp   = Join-Path $env:ProgramFiles 'AcessoRemoto'
-$Script:NomeRegraPainel = 'AcessoRemoto - Painel Sunshine so via Tailscale'
+$Script:Versao       = '1.1.0'
+$Script:UsuarioAcesso = 'acesso'
+$Script:PortaPainel  = 47990
+$Script:NomeRegraPainel ='AcessoRemoto - Painel Sunshine so via Tailscale'
 $Script:Falhas  = New-Object System.Collections.ArrayList
 $Script:Avisos  = New-Object System.Collections.ArrayList
 
@@ -128,6 +133,149 @@ function Merge-SunshineConf {
     return $adicionadas
 }
 
+# Origens do painel (CSRF) a partir do JSON de "tailscale status --json" (Self.TailscaleIPs/HostName/DNSName).
+function Get-OrigensCsrf {
+    param($Status, [int]$Porta = 47990)
+    $nomes = @()
+    if ($Status -and $Status.Self) {
+        $nomes += @($Status.Self.TailscaleIPs | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' })
+        if ($Status.Self.HostName) { $nomes += ([string]$Status.Self.HostName).ToLowerInvariant() }
+        $dns = ([string]$Status.Self.DNSName).TrimEnd('.').ToLowerInvariant()
+        if ($dns) { $nomes += $dns }
+    }
+    return @($nomes | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "https://{0}:{1}" -f $_, $Porta })
+}
+
+# Mescla origens em "csrf_allowed_origins = a,b,c" do sunshine.conf (lista separada por virgulas).
+# Preserva as ja existentes, nao duplica (sem diferenciar maiusculas). Retorna as origens adicionadas.
+function Merge-CsrfOrigens {
+    param([string]$Caminho, [string[]]$Origens)
+    $linhas = @()
+    if (Test-Path -LiteralPath $Caminho) { $linhas = @(Get-Content -LiteralPath $Caminho -Encoding UTF8) }
+    $idx = -1; $atual = ''
+    for ($i = 0; $i -lt $linhas.Count; $i++) {
+        if ($linhas[$i] -match '^\s*csrf_allowed_origins\s*=\s*(.*)$') { $idx = $i; $atual = $Matches[1]; break }
+    }
+    $existentes = @($atual -split ',' | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+    $vistos = @{}; foreach ($e in $existentes) { $vistos[$e.ToLowerInvariant()] = $true }
+    $novas = @()
+    foreach ($o in $Origens) {
+        if ($o -and -not $vistos.ContainsKey($o.ToLowerInvariant())) { $vistos[$o.ToLowerInvariant()] = $true; $novas += $o }
+    }
+    if ($novas.Count -eq 0) { return @() }
+    $linhaNova = 'csrf_allowed_origins = ' + ((@($existentes) + $novas) -join ',')
+    if ($idx -ge 0) { $linhas[$idx] = $linhaNova } else { $linhas = @($linhas) + $linhaNova }
+    $dir = Split-Path -Parent $Caminho
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [IO.File]::WriteAllLines($Caminho, [string[]]$linhas, (New-Object Text.UTF8Encoding($false)))
+    return $novas
+}
+
+# Usuario ja configurado no Sunshine (config\sunshine_state.json) ou $null.
+function Get-UsuarioSunshine {
+    param([string]$Arquivo = (Join-Path $Script:SunshineDir 'config\sunshine_state.json'))
+    try {
+        if (Test-Path -LiteralPath $Arquivo) {
+            $j = Get-Content -LiteralPath $Arquivo -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($j.username) { return [string]$j.username }
+        }
+    } catch { }
+    return $null
+}
+
+# Valida a senha de acesso: devolve '' se OK ou a mensagem de erro.
+function Test-SenhaAcessoValida {
+    param([string]$Senha, [string]$Confirmacao = $null)
+    if ($Senha.Length -lt 6) { return 'A senha precisa ter pelo menos 6 caracteres.' }
+    if ($Senha.Contains('"')) { return 'A senha nao pode ter aspas duplas (").' }
+    if ($null -ne $Confirmacao -and $Senha -cne $Confirmacao) { return 'As duas senhas nao sao iguais.' }
+    return ''
+}
+
+# Janela para escolher a senha de acesso. Retorna a senha, '' (deixou em branco/cancelou) ou $null nunca.
+function Show-SenhaAcesso {
+    param([bool]$TemCredenciais = $false)
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'Acesso Remoto - Senha de acesso deste PC'
+    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.TopMost = $true; $f.ClientSize = New-Object Drawing.Size(440, 270); $f.Font = New-Object Drawing.Font('Segoe UI', 10)
+    $l = New-Object System.Windows.Forms.Label
+    $txt = 'Escolha a SENHA DE ACESSO deste PC. Voce vai digita-la (uma unica vez) no "Conectar" dos outros PCs para entrar aqui.'
+    if ($TemCredenciais) { $txt += "`nJa existe uma senha: deixe em branco e clique em Cancelar para mante-la." }
+    $l.Text = $txt; $l.SetBounds(16, 12, 408, 70)
+    $l1 = New-Object System.Windows.Forms.Label; $l1.Text = 'Senha (minimo 6)'; $l1.SetBounds(16, 92, 150, 22)
+    $t1 = New-Object System.Windows.Forms.TextBox; $t1.UseSystemPasswordChar = $true; $t1.SetBounds(170, 89, 254, 26)
+    $l2 = New-Object System.Windows.Forms.Label; $l2.Text = 'Repita a senha'; $l2.SetBounds(16, 126, 150, 22)
+    $t2 = New-Object System.Windows.Forms.TextBox; $t2.UseSystemPasswordChar = $true; $t2.SetBounds(170, 123, 254, 26)
+    $erro = New-Object System.Windows.Forms.Label; $erro.ForeColor = [Drawing.Color]::FromArgb(190, 30, 45); $erro.SetBounds(16, 160, 408, 44)
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Salvar'; $ok.SetBounds(232, 220, 90, 34)
+    $ca = New-Object System.Windows.Forms.Button; $ca.Text = 'Cancelar'; $ca.SetBounds(334, 220, 90, 34); $ca.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($l, $l1, $t1, $l2, $t2, $erro, $ok, $ca)); $f.AcceptButton = $ok; $f.CancelButton = $ca
+    $ok.Add_Click({
+        $m = Test-SenhaAcessoValida -Senha $t1.Text -Confirmacao $t2.Text
+        if ($m) { $erro.Text = $m } else { $f.DialogResult = 'OK' }
+    }.GetNewClosure())
+    $f.Add_Shown({ $t1.Focus() | Out-Null }.GetNewClosure())
+    $d = $f.ShowDialog()
+    $r = if ($d -eq 'OK') { $t1.Text } else { '' }
+    $f.Dispose()
+    return $r
+}
+
+# Aplica usuario+senha no Sunshine com "sunshine.exe --creds usuario senha" (servico parado durante a troca).
+# Nunca registra a senha. Retorna $true se o comando terminou com codigo 0.
+function Set-CredenciaisSunshine {
+    param([string]$Usuario, [string]$Senha)
+    $exe = Join-Path $Script:SunshineDir 'sunshine.exe'
+    if (-not (Test-Path $exe)) { throw 'sunshine.exe nao encontrado.' }
+    $svc = Get-Service -Name 'SunshineService' -ErrorAction SilentlyContinue
+    $estavaRodando = ($svc -and $svc.Status -eq 'Running')
+    if ($estavaRodando) { Stop-Service SunshineService -Force; Start-Sleep -Seconds 2 }
+    try {
+        # barras invertidas no fim da senha precisam ser dobradas dentro das aspas
+        $s = $Senha -replace '(\\+)$', '$1$1'
+        $r = Invoke-Nativo -Exe $exe -Argumentos ('--creds "{0}" "{1}"' -f $Usuario, $s) -TimeoutSeg 60
+        Escrever-Log ("sunshine --creds -> codigo {0} (expirou: {1})" -f $r.Codigo, $r.Expirou) -SoLog
+        return ((-not $r.Expirou) -and $r.Codigo -eq 0)
+    } finally {
+        if ($estavaRodando -or $svc) { Start-Service SunshineService -ErrorAction SilentlyContinue }
+    }
+}
+
+# Confere usuario/senha no painel local (https://127.0.0.1:47990/api/pin): $true se aceitos (sem HTTP 401).
+function Test-SenhaLocal {
+    param([string]$Usuario, [string]$Senha, [int]$EsperaSeg = 90)   # o servico pode levar ~30 s para voltar
+    if (-not ('AcessoRemotoSslInst' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Net;
+public static class AcessoRemotoSslInst {
+    public static void Ativar() {
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        ServicePointManager.ServerCertificateValidationCallback = delegate { return true; };
+    }
+}
+'@
+    }
+    [AcessoRemotoSslInst]::Ativar()
+    $hdr = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${Usuario}:${Senha}")) }
+    $fim = (Get-Date).AddSeconds($EsperaSeg)
+    while ((Get-Date) -lt $fim) {
+        try {
+            $null = Invoke-RestMethod -Method Get -Uri ("https://127.0.0.1:{0}/api/pin" -f $Script:PortaPainel) -Headers $hdr -TimeoutSec 5
+            return $true
+        } catch {
+            $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
+            if ($cod -eq 401) { return $false }
+            if ($cod -ne 0) { return $true }   # outro HTTP: o painel respondeu e a senha nao foi recusada
+            Start-Sleep -Seconds 1
+        }
+    }
+    return $null   # nao deu para verificar
+}
+
 function Get-ProblemCode {
     param([string]$InstanceId)
     try {
@@ -155,10 +303,10 @@ if (-not (Test-Admin)) {
     Write-Host 'Este instalador precisa de administrador. Execute o Instalar.bat (ele pede a permissao).' -ForegroundColor Red
     exit 1
 }
-$TotalEtapas = 7
+$TotalEtapas = 8
 $Host.UI.RawUI.WindowTitle = 'Acesso Remoto - Instalador'
 Write-Host ''
-Escrever-Log '=== Acesso Remoto: instalador (Sunshine + Moonlight + Tailscale) ===' 'White'
+Escrever-Log ("=== Acesso Remoto v{0}: instalador (Sunshine + Moonlight + Tailscale) ===" -f $Script:Versao) 'White'
 Escrever-Log ("Log: {0}" -f $Script:ArqLog) 'DarkGray'
 
 # ---- 1. Programas ----
@@ -385,17 +533,71 @@ try {
     }
 } catch { Falha ("Etapa 5 (Tailscale): " + $_.Exception.Message) }
 
-# ---- 6. Atalhos / app Conectar ----
-Etapa 6 $TotalEtapas 'Instalando o app "Conectar a outro PC"'
+# ---- 6. Senha de acesso + origens do painel ----
+Etapa 6 $TotalEtapas 'Senha de acesso deste PC'
+$senhaDefinida = $false
+try {
+    if (-not (Test-Path $Script:SunshineDir)) {
+        Falha 'Sunshine nao encontrado; nao da para definir a senha de acesso.'
+    } else {
+        $precisaReiniciar = $false
+        # 6a. origens (CSRF) com o nome/IP deste PC no Tailscale
+        $stCsrf = Get-TailscaleStatusJson
+        if ($stCsrf -and $stCsrf.BackendState -eq 'Running') {
+            $origens = @(Get-OrigensCsrf -Status $stCsrf -Porta $Script:PortaPainel)
+            $novas = @(Merge-CsrfOrigens -Caminho $Script:SunshineConf -Origens $origens)
+            if ($novas.Count -gt 0) { Ok ("Origens do painel liberadas: {0}" -f ($novas -join ', ')); $precisaReiniciar = $true }
+            else { Ok 'Origens do painel (csrf_allowed_origins) ja estavam certas.' }
+        } else {
+            Aviso 'Tailscale ainda nao conectado: nao liberei as origens do painel (rode o instalador de novo apos o login).'
+        }
+
+        # 6b. senha de acesso (usuario fixo "acesso")
+        $usuarioAtual = Get-UsuarioSunshine
+        $senha = $SenhaAcesso
+        if ($senha) {
+            $msg = Test-SenhaAcessoValida -Senha $senha
+            if ($msg) { Aviso ("-SenhaAcesso ignorada: $msg"); $senha = '' }
+        } else {
+            Info 'Abrindo a janela para escolher a senha de acesso...'
+            $senha = Show-SenhaAcesso -TemCredenciais ([bool]$usuarioAtual)
+        }
+        if ($senha) {
+            if (Set-CredenciaisSunshine -Usuario $Script:UsuarioAcesso -Senha $senha) {
+                $precisaReiniciar = $false   # o servico ja foi reiniciado pela troca de credenciais
+                $veri = Test-SenhaLocal -Usuario $Script:UsuarioAcesso -Senha $senha
+                if ($veri -eq $false) { Falha 'O Sunshine nao aceitou a senha de acesso depois de gravada. Rode o instalador de novo.' }
+                else {
+                    $senhaDefinida = $true
+                    if ($veri) { Ok ("Senha de acesso definida e conferida (usuario '{0}')." -f $Script:UsuarioAcesso) }
+                    else { Ok ("Senha de acesso definida (usuario '{0}'); nao consegui conferir agora." -f $Script:UsuarioAcesso) }
+                }
+            } else { Falha 'O Sunshine nao aplicou a senha de acesso (sunshine.exe --creds falhou). Veja o log.' }
+        } elseif ($usuarioAtual) {
+            $senhaDefinida = ($usuarioAtual -eq $Script:UsuarioAcesso)
+            if ($senhaDefinida) { Ok "Mantive a senha de acesso atual (usuario '$usuarioAtual')." }
+            else { Aviso ("Mantive as credenciais atuais do Sunshine (usuario '{0}'). O Conectar usa o usuario '{1}': rode o instalador de novo e escolha uma senha de acesso." -f $usuarioAtual, $Script:UsuarioAcesso) }
+        } else {
+            Aviso 'Nenhuma senha de acesso definida: ninguem conseguira conectar neste PC. Rode o instalador de novo e escolha uma senha.'
+        }
+        if ($precisaReiniciar -and (Get-Service SunshineService -ErrorAction SilentlyContinue)) {
+            Restart-Service SunshineService -Force; Start-Sleep -Seconds 2; Info 'Servico do Sunshine reiniciado.'
+        }
+    }
+} catch { Falha ("Etapa 6 (senha de acesso): " + $_.Exception.Message) }
+
+# ---- 7. Atalhos / app Conectar ----
+Etapa 7 $TotalEtapas 'Instalando o app "Conectar a outro PC"'
 try {
     $origem = $PSScriptRoot
     New-Item -ItemType Directory -Path $Script:DestinoApp -Force | Out-Null
-    foreach ($f in @('conectar.ps1', 'Conectar.bat', 'conectar.ico')) {
+    foreach ($f in @('conectar.ps1', 'conectar.vbs', 'Conectar.bat', 'conectar.ico')) {
         $s = Join-Path $origem $f
         if (Test-Path $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $Script:DestinoApp $f) -Force }
     }
     $ps1 = Join-Path $Script:DestinoApp 'conectar.ps1'
     if (-not (Test-Path $ps1)) { throw 'conectar.ps1 nao encontrado ao lado do instalador.' }
+    $vbs = Join-Path $Script:DestinoApp 'conectar.vbs'
     $ico = Join-Path $Script:DestinoApp 'conectar.ico'
     $moon = Get-ChildItem -Path $env:ProgramFiles -Filter 'Moonlight.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1
     $icone = if (Test-Path $ico) { $ico } elseif ($moon) { $moon.FullName } else { "$env:SystemRoot\System32\imageres.dll,109" }
@@ -406,18 +608,24 @@ try {
     )
     foreach ($d in $destinos) {
         $lnk = $ws.CreateShortcut($d)
-        $lnk.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-        $lnk.Arguments = '-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $ps1 + '"'
+        if (Test-Path $vbs) {
+            # wscript roda o .vbs, que abre o PowerShell oculto (sem janela de terminal)
+            $lnk.TargetPath = "$env:SystemRoot\System32\wscript.exe"
+            $lnk.Arguments = '"' + $vbs + '"'
+        } else {
+            $lnk.TargetPath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            $lnk.Arguments = '-STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $ps1 + '"'
+        }
         $lnk.WorkingDirectory = $Script:DestinoApp
         $lnk.IconLocation = $icone
         $lnk.Description = 'Conectar a outro PC via Tailscale + Moonlight'
         $lnk.Save()
         Ok ("Atalho: $d")
     }
-} catch { Falha ("Etapa 6: " + $_.Exception.Message) }
+} catch { Falha ("Etapa 7: " + $_.Exception.Message) }
 
-# ---- 7. Resumo ----
-Etapa 7 $TotalEtapas 'Resumo'
+# ---- 8. Resumo ----
+Etapa 8 $TotalEtapas 'Resumo'
 Write-Host ''
 Write-Host '  ============================================================' -ForegroundColor Cyan
 if ($Script:Falhas.Count -eq 0) { Write-Host '   Instalacao concluida.' -ForegroundColor Green }
@@ -427,12 +635,9 @@ else {
 }
 foreach ($a in $Script:Avisos) { Write-Host "     (aviso) $a" -ForegroundColor Yellow }
 Write-Host ''
-Write-Host '   Painel do Sunshine (neste PC):  https://localhost:47990' -ForegroundColor White
-Write-Host '     -> no 1o acesso, crie um usuario e uma senha. O navegador avisara sobre' -ForegroundColor Gray
-Write-Host '        certificado nao confiavel: e normal, pode continuar.' -ForegroundColor Gray
 if ($tsIp) {
-    Write-Host ("   Este PC no Tailscale:  nome {0}   IP {1}" -f $tsNome, $tsIp) -ForegroundColor White
-    Write-Host '     -> digite esse nome ou IP no app "Conectar" do OUTRO PC.' -ForegroundColor Gray
+    Write-Host ("   Para acessar este PC: escolha {0} (ou {1}) no Conectar e use a senha de acesso." -f $tsNome, $tsIp) -ForegroundColor White
+    if (-not $senhaDefinida) { Write-Host '     (a senha de acesso ainda NAO foi definida: veja os avisos acima)' -ForegroundColor Yellow }
 } else {
     Write-Host '   Este PC ainda nao esta no Tailscale: faca login pelo icone do Tailscale e rode o instalador de novo.' -ForegroundColor Yellow
 }

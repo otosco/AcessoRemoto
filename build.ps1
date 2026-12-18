@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $raiz = $PSScriptRoot
 $src  = Join-Path $raiz 'src'
 $dist = Join-Path $raiz 'dist'
+$versao = '1.1.0'   # manter igual a $Script:Versao em src\instalar.ps1 e src\conectar.ps1
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 
 # Garante UTF-8 com BOM nos .ps1 (o PowerShell 5.1 precisa disso para acentos)
@@ -64,7 +65,7 @@ InstallPrompt=
 DisplayLicense=
 FinishMessage=
 TargetName=$exe
-FriendlyName=Acesso Remoto - Instalador
+FriendlyName=Acesso Remoto - Instalador v$versao
 AppLaunched=cmd /c Instalar.bat
 PostInstallCmd=<None>
 AdminQuietInstCmd=

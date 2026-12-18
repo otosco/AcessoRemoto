@@ -1,21 +1,24 @@
-# Acesso Remoto (Sunshine + Moonlight + Tailscale)
+# Acesso Remoto v1.1.0 (Sunshine + Moonlight + Tailscale)
 
-Transforma o PC em **host** (outros acessam ele) e **cliente** (ele acessa outros), por uma rede privada Tailscale.
+Transforma o PC em **host** (outros acessam ele) e **cliente** (ele acessa outros), por uma rede privada Tailscale. Funciona como o AnyDesk: você escolhe o PC e digita **uma senha**.
 
-## Como instalar
+## Como instalar (em cada PC)
 1. Execute `AcessoRemoto-Setup.exe` (ou `src\Instalar.bat` do .zip) e aceite o pedido de administrador.
 2. Responda se quer o **monitor virtual** (útil para acessar o PC com o monitor desligado).
-3. Quando aparecer o endereço de login do Tailscale, entre com a sua conta (ele abre no navegador). Use a **mesma conta nos dois PCs**.
-4. Abra `https://localhost:47990` e crie usuário e senha do painel do Sunshine (só no 1º acesso).
-5. Repita tudo no outro PC. Rodar de novo é seguro (nada é duplicado). Log: `C:\ProgramData\AcessoRemoto\instalar.log`.
+3. Escolha a **senha de acesso** deste PC (mínimo 6 caracteres). É ela que você vai digitar nos outros PCs.
+4. Faça login no Tailscale quando abrir o navegador. Use a **mesma conta em todos os PCs**.
+5. Rodar de novo é seguro (nada é duplicado). Para trocar a senha de acesso, rode o instalador de novo. Log: `C:\ProgramData\AcessoRemoto\instalar.log`.
 
 ## Como conectar
-Abra **Conectar a outro PC** (Área de Trabalho ou Menu Iniciar), escolha o PC na lista (ou digite o nome/IP Tailscale), escolha resolução/FPS e clique em **Conectar**.
+Abra **Conectar a outro PC** (Área de Trabalho ou Menu Iniciar), escolha o PC na lista, digite a **senha de acesso dele** (marque "Lembrar neste PC") e clique em **Conectar**. Nas próximas vezes não pergunta mais nada.
 
-## Primeiro pareamento
-Na primeira vez com cada PC, o app pede o **usuário e senha do painel do Sunshine do PC de destino**, envia o PIN sozinho e pareia. Se não der, abre o painel no navegador e mostra o PIN para você digitar. As próximas conexões são diretas.
+Se a senha lembrada deixar de valer (você trocou no outro PC), o app avisa "Senha incorreta" e pede de novo.
+
+## Problemas
+Log do Conectar: `%LOCALAPPDATA%\AcessoRemoto\conectar.log` (nunca contém senhas).
 
 ## Segurança
-- O painel do Sunshine (porta 47990) só responde a este PC e à rede Tailscale; uma regra de firewall bloqueia o resto ("AcessoRemoto - Painel Sunshine so via Tailscale").
+- O painel do Sunshine (porta 47990) só responde a este PC e à rede Tailscale; uma regra de firewall bloqueia o resto.
 - O Tailscale roda em modo *unattended*: funciona antes do login do Windows.
-- Mantenha senha forte no painel do Sunshine e não compartilhe sua conta Tailscale.
+- A senha lembrada fica criptografada (DPAPI) no seu usuário do Windows: `%APPDATA%\AcessoRemoto\senhas.dat`.
+- Não compartilhe sua conta Tailscale nem a senha de acesso.

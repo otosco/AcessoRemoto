@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 <#
-  Conectar a outro PC - janela simples: o usuário digita o nome/IP Tailscale e conecta (Moonlight -> Sunshine).
+  Conectar a outro PC (v1.1.0) - escolhe o PC, digita a senha de acesso (uma vez) e conecta (Moonlight -> Sunshine).
   Parâmetros:
     -TesteSemJanela   monta o formulário e descarta (teste)
     -SomenteFuncoes   só carrega as funções (teste)
@@ -15,6 +15,8 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Script:PastaDados   = Join-Path $env:APPDATA 'AcessoRemoto'
 $Script:ArqHistorico = Join-Path $Script:PastaDados 'historico.json'
+$Script:ArqSenhas    = Join-Path $Script:PastaDados 'senhas.dat'
+$Script:Versao       = '1.1.0'
 $Script:PortaPainel  = 47990
 $Script:PortaHttp    = 47989
 $Script:OpcoesRes    = @('Nativa do cliente', '1920x1080', '2560x1440')
@@ -217,79 +219,168 @@ public static class AcessoRemotoSsl {
     [AcessoRemotoSsl]::Ativar()
 }
 
-function Send-PinSunshine {
-    param([string]$HostAlvo, [string]$Pin, [string]$Usuario, [string]$Senha, [string]$NomeMicro)
+function Get-ArqLogConectar { return (Join-Path (Join-Path $env:LOCALAPPDATA 'AcessoRemoto') 'conectar.log') }
+
+# ------------------------------------------------------------ senhas lembradas (DPAPI, usuário atual)
+# Arquivo: JSON { "<host em minúsculas>": "<base64 do DPAPI de 'usuario<TAB>senha'>" }
+function Read-SenhasArquivo {
+    param([string]$Arquivo)
+    $mapa = [ordered]@{}
+    try {
+        if (Test-Path -LiteralPath $Arquivo) {
+            $j = Get-Content -LiteralPath $Arquivo -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($j) { foreach ($p in $j.PSObject.Properties) { $mapa[[string]$p.Name] = [string]$p.Value } }
+        }
+    } catch { }
+    return $mapa
+}
+
+function Write-SenhasArquivo {
+    param([string]$Arquivo, $Mapa)
+    $dir = Split-Path -Parent $Arquivo
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $json = if ($Mapa.Count -eq 0) { '{}' } else { $Mapa | ConvertTo-Json -Depth 3 }
+    [IO.File]::WriteAllText($Arquivo, $json, (New-Object Text.UTF8Encoding($false)))
+}
+
+function Save-SenhaLembrada {
+    param([string]$HostAlvo, [string]$Usuario, [string]$Senha, [string]$Arquivo = $Script:ArqSenhas)
+    try {
+        Add-Type -AssemblyName System.Security
+        $bytes = [Text.Encoding]::UTF8.GetBytes("$Usuario`t$Senha")
+        $prot = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $mapa = Read-SenhasArquivo -Arquivo $Arquivo
+        $mapa[$HostAlvo.ToLowerInvariant()] = [Convert]::ToBase64String($prot)
+        Write-SenhasArquivo -Arquivo $Arquivo -Mapa $mapa
+        return $true
+    } catch { Write-LogConectar ("nao consegui guardar a senha lembrada: " + $_.Exception.Message); return $false }
+}
+
+function Get-SenhaLembrada {
+    # Retorna @{Usuario;Senha;Lembrar=$true} ou $null.
+    param([string]$HostAlvo, [string]$Arquivo = $Script:ArqSenhas)
+    try {
+        Add-Type -AssemblyName System.Security
+        $mapa = Read-SenhasArquivo -Arquivo $Arquivo
+        $k = $HostAlvo.ToLowerInvariant()
+        if (-not $mapa.Contains($k)) { return $null }
+        $bytes = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($mapa[$k]), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $txt = [Text.Encoding]::UTF8.GetString($bytes)
+        $i = $txt.IndexOf("`t")
+        if ($i -lt 1) { return $null }
+        return @{ Usuario = $txt.Substring(0, $i); Senha = $txt.Substring($i + 1); Lembrar = $true }
+    } catch { return $null }
+}
+
+function Remove-SenhaLembrada {
+    param([string]$HostAlvo, [string]$Arquivo = $Script:ArqSenhas)
+    try {
+        $mapa = Read-SenhasArquivo -Arquivo $Arquivo
+        $k = $HostAlvo.ToLowerInvariant()
+        if ($mapa.Contains($k)) { $mapa.Remove($k); Write-SenhasArquivo -Arquivo $Arquivo -Mapa $mapa }
+    } catch { }
+}
+
+# ------------------------------------------------------------ pedidos de pareamento
+function ConvertTo-IpSimples {
+    param([string]$Ip)
+    return ($Ip -replace '^::ffff:', '').Trim()
+}
+
+# Escolhe o pedido pendente: o cujo address e um IP local deste PC; senao, o unico pedido; senao $null.
+function Select-PedidoPendente {
+    param($Pedidos, [string[]]$MeusIps)
+    $lista = @($Pedidos | Where-Object { $_ })
+    if ($lista.Count -eq 0) { return $null }
+    $meus = @($MeusIps | ForEach-Object { ConvertTo-IpSimples $_ })
+    $m = $lista | Where-Object { $meus -contains (ConvertTo-IpSimples ([string]$_.address)) } | Select-Object -Last 1
+    if ($m) { return $m }
+    if ($lista.Count -eq 1) { return $lista[0] }
+    return $null
+}
+
+function Get-MeusIps {
+    return @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress })
+}
+
+function New-CabecalhoBasic {
+    param([string]$Usuario, [string]$Senha)
+    $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${Usuario}:${Senha}"))
+    return @{ Authorization = "Basic $basic" }
+}
+
+# GET /api/pin. Estado: ok | senha (HTTP 401) | semlista (Sunshine antigo) | erro
+function Get-PedidosPin {
+    param([string]$HostAlvo, [string]$Usuario, [string]$Senha, [int]$TimeoutSeg = 8)
+    $res = [pscustomobject]@{ Estado = 'erro'; Pedidos = @(); Detalhe = '' }
     try {
         Enable-SslIgnorar
-        $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${Usuario}:${Senha}"))
         $uri = "https://${HostAlvo}:{0}/api/pin" -f $Script:PortaPainel
-        $hdr = @{ Authorization = "Basic $basic" }
-        $dados = @{ pin = $Pin; name = $NomeMicro }
+        $lista = Invoke-RestMethod -Method Get -Uri $uri -Headers (New-CabecalhoBasic $Usuario $Senha) -TimeoutSec $TimeoutSeg
+        if ($null -ne $lista -and ($lista.PSObject.Properties.Name -contains 'pairings')) {
+            $res.Estado = 'ok'; $res.Pedidos = @($lista.pairings)
+        } else { $res.Estado = 'semlista' }
+    } catch {
+        $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
+        if ($cod -eq 401) { $res.Estado = 'senha'; $res.Detalhe = 'HTTP 401' }
+        else { $res.Estado = 'erro'; $res.Detalhe = ("HTTP {0}: {1}" -f $cod, $_.Exception.Message) }
+    }
+    return $res
+}
 
-        # Sunshine novo: o PIN precisa do id do pedido pendente (GET /api/pin -> pairings[]).
-        # Sunshine antigo: GET nao lista pedidos e o POST vai so com pin + name.
-        $idPedido = $null
-        $listou = $false
-        for ($i = 0; $i -lt 8 -and -not $idPedido; $i++) {
-            try {
-                $lista = Invoke-RestMethod -Method Get -Uri $uri -Headers $hdr -TimeoutSec 10
-            } catch {
-                $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
-                Write-LogConectar ("GET /api/pin falhou (HTTP {0}): {1}" -f $cod, $_.Exception.Message)
-                if ($cod -eq 401) { return [pscustomobject]@{ Ok = $false; Erro = 'Usuário ou senha do painel incorretos.' } }
-                break
-            }
-            if ($null -eq $lista -or -not ($lista.PSObject.Properties.Name -contains 'pairings')) {
-                Write-LogConectar ("GET /api/pin sem lista de pedidos (Sunshine antigo?): " + ($lista | ConvertTo-Json -Compress -Depth 4))
-                break
-            }
-            $listou = $true
-            $pedidos = @($lista.pairings)
-            $meusIps = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object IPAddress)
-            Write-LogConectar ("tentativa {0}: pedidos={1} meus IPs={2}" -f ($i + 1), ($pedidos | ConvertTo-Json -Compress -Depth 4), ($meusIps -join ','))
-            $alvo = $pedidos | Where-Object { $meusIps -contains $_.address } | Select-Object -Last 1
-            if (-not $alvo -and $pedidos.Count -eq 1) { $alvo = $pedidos[0] }
-            if ($alvo) { $idPedido = $alvo.id } else { Start-Sleep -Milliseconds 750 }
-        }
-        if ($listou -and -not $idPedido) { return [pscustomobject]@{ Ok = $false; Erro = 'O pedido de pareamento não apareceu no Sunshine do outro PC.' } }
-        if ($idPedido) { $dados['pairing_id'] = $idPedido }
-
+# POST /api/pin. PairingId vazio = Sunshine antigo.
+function Send-PinSunshine {
+    param([string]$HostAlvo, [string]$Pin, [string]$Usuario, [string]$Senha, [string]$NomeMicro, [string]$PairingId = '')
+    try {
+        Enable-SslIgnorar
+        $uri = "https://${HostAlvo}:{0}/api/pin" -f $Script:PortaPainel
+        $dados = [ordered]@{ pin = $Pin; name = $NomeMicro }
+        if ($PairingId) { $dados['pairing_id'] = $PairingId }
         $corpo = $dados | ConvertTo-Json -Compress
         Write-LogConectar ("POST /api/pin: " + $corpo)
-        $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers $hdr -ContentType 'application/json' -Body $corpo -TimeoutSec 15
-        Write-LogConectar ("resposta: " + ($resp | ConvertTo-Json -Compress -Depth 4))
-        if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = '' } }
-        return [pscustomobject]@{ Ok = $false; Erro = 'O Sunshine recusou o PIN.' }
+        $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers (New-CabecalhoBasic $Usuario $Senha) -ContentType 'application/json' -Body $corpo -TimeoutSec 15
+        Write-LogConectar ("resposta do POST: " + ($resp | ConvertTo-Json -Compress -Depth 4))
+        if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = ''; Senha = $false } }
+        return [pscustomobject]@{ Ok = $false; Erro = 'O Sunshine do outro PC recusou o PIN.'; Senha = $false }
     } catch {
-        Write-LogConectar ("erro ao enviar o PIN: {0} {1}" -f $_.Exception.Message, $_.ErrorDetails.Message)
-        return [pscustomobject]@{ Ok = $false; Erro = $_.Exception.Message }
+        $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
+        Write-LogConectar ("erro no POST /api/pin (HTTP {0}): {1} {2}" -f $cod, $_.Exception.Message, $_.ErrorDetails.Message)
+        return [pscustomobject]@{ Ok = $false; Erro = $_.Exception.Message; Senha = ($cod -eq 401) }
     }
 }
 
 # ------------------------------------------------------------ diálogos
 function Show-Credenciais {
-    # Retorna @{Usuario;Senha}, 'NAVEGADOR' ou $null (cancelou)
-    param([string]$HostAlvo)
+    # Retorna @{Usuario;Senha;Lembrar} ou $null (cancelou). Usuario padrão: acesso.
+    param([string]$HostAlvo, [string]$Aviso = '')
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = 'Pareamento - painel do Sunshine'
+    $f.Text = "Senha de acesso de $HostAlvo"
     $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(420, 250); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
+    $f.ClientSize = New-Object Drawing.Size(420, 220); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = "Primeira conexão com $HostAlvo.`nDigite o usuário e a senha do painel do Sunshine DAQUELE PC (criados no primeiro acesso ao painel dele)."
-    $l.SetBounds(16, 12, 388, 62)
-    $lu = New-Object System.Windows.Forms.Label; $lu.Text = 'Usuário'; $lu.SetBounds(16, 82, 100, 22)
-    $tu = New-Object System.Windows.Forms.TextBox; $tu.SetBounds(120, 79, 284, 26)
-    $ls = New-Object System.Windows.Forms.Label; $ls.Text = 'Senha'; $ls.SetBounds(16, 116, 100, 22)
-    $ts = New-Object System.Windows.Forms.TextBox; $ts.SetBounds(120, 113, 284, 26); $ts.UseSystemPasswordChar = $true
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Parear'; $ok.SetBounds(228, 160, 84, 32); $ok.DialogResult = 'OK'
-    $ca = New-Object System.Windows.Forms.Button; $ca.Text = 'Cancelar'; $ca.SetBounds(320, 160, 84, 32); $ca.DialogResult = 'Cancel'
-    $nv = New-Object System.Windows.Forms.Button; $nv.Text = 'Prefiro digitar o PIN no navegador'; $nv.SetBounds(16, 205, 388, 30); $nv.DialogResult = 'Retry'
-    $f.Controls.AddRange(@($l, $lu, $tu, $ls, $ts, $ok, $ca, $nv))
+    $l.Text = "Digite a senha de acesso do PC $HostAlvo (a que foi escolhida ao instalar o pacote nele)."
+    $l.SetBounds(16, 12, 388, 44)
+    $la = New-Object System.Windows.Forms.Label; $la.ForeColor = [Drawing.Color]::FromArgb(190, 30, 45); $la.Text = $Aviso; $la.SetBounds(16, 58, 388, 22)
+    $lu = New-Object System.Windows.Forms.Label; $lu.Text = 'Usuário'; $lu.SetBounds(16, 90, 100, 22); $lu.Visible = $false
+    $tu = New-Object System.Windows.Forms.TextBox; $tu.SetBounds(120, 87, 284, 26); $tu.Text = 'acesso'; $tu.Visible = $false
+    $ls = New-Object System.Windows.Forms.Label; $ls.Text = 'Senha de acesso'; $ls.SetBounds(16, 90, 100, 22)
+    $ts = New-Object System.Windows.Forms.TextBox; $ts.SetBounds(120, 87, 284, 26); $ts.UseSystemPasswordChar = $true
+    $lem = New-Object System.Windows.Forms.CheckBox; $lem.Text = 'Lembrar neste PC'; $lem.Checked = $true; $lem.SetBounds(120, 120, 284, 24)
+    $lk = New-Object System.Windows.Forms.LinkLabel; $lk.Text = 'usar outro usuário'; $lk.Font = New-Object Drawing.Font('Segoe UI', 8.5); $lk.SetBounds(16, 176, 130, 20)
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Conectar'; $ok.SetBounds(228, 168, 84, 32); $ok.DialogResult = 'OK'
+    $ca = New-Object System.Windows.Forms.Button; $ca.Text = 'Cancelar'; $ca.SetBounds(320, 168, 84, 32); $ca.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($l, $la, $lu, $tu, $ls, $ts, $lem, $lk, $ok, $ca))
     $f.AcceptButton = $ok; $f.CancelButton = $ca
+    $lk.Add_LinkClicked({
+        $lu.Visible = $true; $tu.Visible = $true
+        $lu.Top = 90; $tu.Top = 87; $ls.Top = 124; $ts.Top = 121; $lem.Top = 152; $lk.Visible = $false
+        $f.ClientSize = New-Object Drawing.Size(420, 220); $ok.Top = 180; $ca.Top = 180
+        $tu.Focus() | Out-Null
+    }.GetNewClosure())
+    $f.Add_Shown({ $ts.Focus() | Out-Null }.GetNewClosure())
     $d = $f.ShowDialog()
     $res = $null
-    if ($d -eq 'OK' -and $tu.Text) { $res = @{ Usuario = $tu.Text; Senha = $ts.Text } }
-    elseif ($d -eq 'Retry') { $res = 'NAVEGADOR' }
+    if ($d -eq 'OK' -and $ts.Text -and $tu.Text) { $res = @{ Usuario = $tu.Text.Trim(); Senha = $ts.Text; Lembrar = [bool]$lem.Checked } }
     $f.Dispose()
     return $res
 }
@@ -305,58 +396,115 @@ function Wait-Processo {
     return $Proc.HasExited
 }
 
-function Show-PinNavegador {
-    # Abre o painel no navegador e mostra o PIN em destaque; espera o pareamento terminar.
-    param([string]$HostAlvo, [string]$Pin, $ProcPar)
-    try { Start-Process ("https://${HostAlvo}:{0}/pin" -f $Script:PortaPainel) } catch { }
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = 'Digite este PIN no painel do Sunshine'
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(440, 250); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
-    $l1 = New-Object System.Windows.Forms.Label
-    $l1.Text = "No navegador que abriu (painel de $HostAlvo), entre com o usuário/senha do painel, digite o PIN abaixo e um nome de dispositivo. Se aparecer 'Erro de Proteção CSRF', feche e use a opção com usuário/senha."
-    $l1.SetBounds(16, 12, 408, 66)
-    $lp = New-Object System.Windows.Forms.Label
-    $lp.Text = $Pin; $lp.Font = New-Object Drawing.Font('Segoe UI', 44, [Drawing.FontStyle]::Bold)
-    $lp.ForeColor = [Drawing.Color]::FromArgb(31, 111, 235); $lp.TextAlign = 'MiddleCenter'; $lp.SetBounds(16, 82, 408, 84)
-    $bt = New-Object System.Windows.Forms.Button; $bt.Text = 'Cancelar'; $bt.SetBounds(166, 190, 108, 34); $bt.DialogResult = 'Cancel'
-    $f.Controls.AddRange(@($l1, $lp, $bt)); $f.CancelButton = $bt
-    $f.Show()
-    $cancel = { -not $f.Visible -or $f.IsDisposed -or $f.DialogResult -eq 'Cancel' }
-    $fim = Wait-Processo -Proc $ProcPar -TimeoutSeg 180 -Cancelado $cancel
-    try { $f.Close(); $f.Dispose() } catch { }
-    return $fim
+function Wait-ComDoEvents {
+    param([int]$Ms)
+    $fim = (Get-Date).AddMilliseconds($Ms)
+    while ((Get-Date) -lt $fim) { Start-Sleep -Milliseconds 100; try { [System.Windows.Forms.Application]::DoEvents() } catch { } }
 }
 
 # ------------------------------------------------------------ pareamento
+function Start-ParMoonlight {
+    param([string]$Exe, [string]$HostAlvo, [string]$Pin)
+    $o = [IO.Path]::GetTempFileName(); $e = [IO.Path]::GetTempFileName()
+    $p = Start-Process -FilePath $Exe -ArgumentList ('pair "{0}" --pin {1}' -f $HostAlvo, $Pin) -WindowStyle Hidden -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+    $null = $p.Handle
+    Write-LogConectar ("Moonlight pair iniciado (pid {0})" -f $p.Id)
+    return [pscustomobject]@{ Proc = $p; Out = $o; Err = $e }
+}
+
+function Get-SaidaPar {
+    param($Par)
+    try { return ((@(Get-Content -LiteralPath $Par.Out -ErrorAction SilentlyContinue) + @(Get-Content -LiteralPath $Par.Err -ErrorAction SilentlyContinue)) | Where-Object { $_ } | Select-Object -Last 12) -join ' || ' } catch { return '' }
+}
+
+function Stop-ParMoonlight {
+    param($Par)
+    if (-not $Par) { return }
+    try { if (-not $Par.Proc.HasExited) { $Par.Proc.Kill() } } catch { }
+    Remove-Item $Par.Out, $Par.Err -Force -ErrorAction SilentlyContinue
+}
+
+# Retorna @{Ok; Erro}. Erro vazio quando o usuário cancelou.
 function Invoke-Pareamento {
     param([string]$Exe, [string]$HostAlvo, [scriptblock]$Status)
+    $falha = { param($m) Write-LogConectar ("FALHA: " + $m); [pscustomobject]@{ Ok = $false; Erro = $m } }
     $pin = '{0:D4}' -f (Get-Random -Minimum 0 -Maximum 10000)
-    & $Status 'Iniciando o pareamento...'
-    $o = [IO.Path]::GetTempFileName(); $e = [IO.Path]::GetTempFileName()
-    $p = Start-Process -FilePath $Exe -ArgumentList ('pair "{0}" --pin {1}' -f $HostAlvo, $pin) -WindowStyle Hidden -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
-    $null = $p.Handle
-    Write-LogConectar ("=== pareamento com {0}: Moonlight pair iniciado (pid {1}) com PIN {2}" -f $HostAlvo, $p.Id, $pin)
-    try {
-        Start-Sleep -Seconds 2
-        $cred = Show-Credenciais -HostAlvo $HostAlvo
-        if ($null -eq $cred) { Write-LogConectar 'usuario cancelou'; try { $p.Kill() } catch { }; return $false }
-        Write-LogConectar ("credenciais informadas; pair ainda rodando={0}" -f (-not $p.HasExited))
-        $enviado = $false
-        if ($cred -is [hashtable]) {
-            & $Status 'Enviando o PIN ao Sunshine do outro PC...'
-            $r = Send-PinSunshine -HostAlvo $HostAlvo -Pin $pin -Usuario $cred.Usuario -Senha $cred.Senha -NomeMicro $env:COMPUTERNAME
-            if ($r.Ok) { $enviado = $true } else { & $Status ("Não deu para enviar o PIN automaticamente ({0}). Vamos pelo navegador." -f $r.Erro) }
+    Write-LogConectar ("=== pareamento com {0} (inicio)" -f $HostAlvo)
+
+    # 1) senha: a lembrada ou a digitada; valida antes de mexer no Moonlight
+    $cred = Get-SenhaLembrada -HostAlvo $HostAlvo
+    $lembrada = ($null -ne $cred)
+    Write-LogConectar ("senha lembrada para este host: {0}" -f $lembrada)
+    $aviso = ''
+    $g = $null
+    for ($t = 0; $t -lt 4; $t++) {
+        if (-not $cred) {
+            $cred = Show-Credenciais -HostAlvo $HostAlvo -Aviso $aviso
+            if ($null -eq $cred) { Write-LogConectar 'usuario cancelou'; return [pscustomobject]@{ Ok = $false; Erro = '' } }
+            $lembrada = $false
         }
-        if ($enviado) { $terminou = Wait-Processo -Proc $p -TimeoutSeg 45 }
-        else { $terminou = Show-PinNavegador -HostAlvo $HostAlvo -Pin $pin -ProcPar $p }
-        if (-not $terminou) { try { $p.Kill() } catch { } }
-        $codigo = if ($p.HasExited) { $p.ExitCode } else { 'nao terminou' }
-        Write-LogConectar ("Moonlight pair terminou={0} codigo={1}" -f $terminou, $codigo)
-        Write-LogConectar ("saida do pair: " + (((Get-Content -LiteralPath $o, $e -ErrorAction SilentlyContinue) | Where-Object { $_ -match '(?i)pair|error|fail|erro|pin' } | Select-Object -Last 12) -join ' || '))
-        if (-not $terminou) { return $false }
-        return ($p.ExitCode -eq 0)
-    } finally { Remove-Item $o, $e -Force -ErrorAction SilentlyContinue }
+        & $Status 'Verificando a senha de acesso...'
+        $g = Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha
+        Write-LogConectar ("verificacao da senha: usuario={0} estado={1} {2}" -f $cred.Usuario, $g.Estado, $g.Detalhe)
+        if ($g.Estado -eq 'senha') {
+            if ($lembrada) { Remove-SenhaLembrada -HostAlvo $HostAlvo; Write-LogConectar 'senha lembrada apagada (401)' }
+            $aviso = 'Senha incorreta. Tente de novo.'; $cred = $null; continue
+        }
+        break
+    }
+    if (-not $cred) { return (& $falha 'Senha incorreta.') }
+    if ($g.Estado -eq 'erro') { return (& $falha ("Não consegui falar com o painel do Sunshine de $HostAlvo (porta $($Script:PortaPainel)): " + $g.Detalhe)) }
+
+    # 2) inicia o pair e espera o pedido aparecer no host
+    $par = $null
+    try {
+        & $Status 'Pedindo o pareamento ao outro PC...'
+        $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
+        $reinicios = 0; $alvo = $null; $semLista = ($g.Estado -eq 'semlista'); $n = 0
+        $limite = (Get-Date).AddSeconds(30)
+        $meus = Get-MeusIps
+        Write-LogConectar ("meus IPs: " + ($meus -join ','))
+        while (-not $alvo -and -not $semLista) {
+            if ((Get-Date) -gt $limite) { return (& $falha 'O pedido de pareamento não apareceu no Sunshine do outro PC em 30 segundos.') }
+            if ($par.Proc.HasExited) {
+                $cod = $par.Proc.ExitCode
+                Write-LogConectar ("pair saiu antes do PIN (codigo {0}): {1}" -f $cod, (Get-SaidaPar $par))
+                if ($reinicios -ge 1) { return (& $falha ("O Moonlight encerrou o pedido de pareamento (código $cod).")) }
+                $reinicios++
+                Stop-ParMoonlight $par
+                $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
+                $limite = (Get-Date).AddSeconds(30)
+                continue
+            }
+            $n++
+            $g = Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha
+            Write-LogConectar ("polling {0}: estado={1} pedidos={2} enderecos=[{3}] {4}" -f $n, $g.Estado, @($g.Pedidos).Count, ((@($g.Pedidos) | ForEach-Object { $_.address }) -join ','), $g.Detalhe)
+            if ($g.Estado -eq 'senha') { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha 'Senha incorreta.') }
+            if ($g.Estado -eq 'semlista') { $semLista = $true; break }
+            if ($g.Estado -eq 'ok') { $alvo = Select-PedidoPendente -Pedidos $g.Pedidos -MeusIps $meus; if ($alvo) { break } }
+            Wait-ComDoEvents 1000
+        }
+        if ($semLista) { Write-LogConectar 'host sem lista de pedidos (Sunshine antigo): POST sem pairing_id'; Wait-ComDoEvents 2000 }
+
+        # 3) envia o PIN
+        & $Status 'Enviando o PIN ao outro PC...'
+        $idPedido = if ($alvo) { [string]$alvo.id } else { '' }
+        $r = Send-PinSunshine -HostAlvo $HostAlvo -Pin $pin -Usuario $cred.Usuario -Senha $cred.Senha -NomeMicro $env:COMPUTERNAME -PairingId $idPedido
+        if (-not $r.Ok) {
+            if ($r.Senha) { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha 'Senha incorreta.') }
+            return (& $falha $r.Erro)
+        }
+        if ($cred.Lembrar -and -not $lembrada) { [void](Save-SenhaLembrada -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha) }
+
+        # 4) espera o Moonlight confirmar
+        & $Status 'Finalizando o pareamento...'
+        $terminou = Wait-Processo -Proc $par.Proc -TimeoutSeg 30
+        if (-not $terminou) { return (& $falha 'O Moonlight não confirmou o pareamento em 30 segundos.') }
+        $cod = $par.Proc.ExitCode
+        Write-LogConectar ("Moonlight pair terminou: codigo {0}; saida: {1}" -f $cod, (Get-SaidaPar $par))
+        if ($cod -ne 0) { return (& $falha ("O Moonlight não conseguiu parear (código $cod).")) }
+        return [pscustomobject]@{ Ok = $true; Erro = '' }
+    } finally { Stop-ParMoonlight $par }
 }
 
 # ------------------------------------------------------------ janela
@@ -470,9 +618,14 @@ function Invoke-Conectar {
 
         Set-StatusUI 'Verificando o pareamento...'
         if (-not (Test-MoonlightPareado -Exe $moon -HostAlvo $alvo)) {
-            $ok = Invoke-Pareamento -Exe $moon -HostAlvo $alvo -Status { param($m) Set-StatusUI $m }
-            if (-not $ok -or -not (Test-MoonlightPareado -Exe $moon -HostAlvo $alvo)) {
-                Set-StatusUI 'Não foi possível parear. Confira usuário/senha do painel do outro PC e tente de novo.' 'erro'; return
+            $r = Invoke-Pareamento -Exe $moon -HostAlvo $alvo -Status { param($m) Set-StatusUI $m }
+            if ($r.Ok -and -not (Test-MoonlightPareado -Exe $moon -HostAlvo $alvo)) {
+                $r = [pscustomobject]@{ Ok = $false; Erro = 'O Moonlight não reconheceu o pareamento depois de concluir.' }
+                Write-LogConectar ('FALHA: ' + $r.Erro)
+            }
+            if (-not $r.Ok) {
+                if (-not $r.Erro) { Set-StatusUI 'Conexão cancelada.' 'erro'; return }
+                Set-StatusUI ("Não foi possível parear: {0}`nDetalhes em {1}" -f $r.Erro, (Get-ArqLogConectar)) 'erro'; return
             }
             Set-StatusUI 'Pareado com sucesso.' 'ok'
         }
