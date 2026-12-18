@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-# Gera dist\AcessoRemoto-Setup.exe (IExpress nativo do Windows) e dist\AcessoRemoto.zip.
+# Gera dist\SunMoonDesk-Setup.exe (IExpress nativo do Windows) e dist\SunMoonDesk.zip.
 # Nao depende de nada deste PC: so de PowerShell 5.1 e do iexpress.exe que vem no Windows.
 $ErrorActionPreference = 'Stop'
 $raiz = $PSScriptRoot
@@ -29,10 +29,10 @@ foreach ($f in Get-ChildItem $src -Filter *.ps1) {
 }
 
 # ---- ZIP ----
-$zip = Join-Path $dist 'AcessoRemoto.zip'
+$zip = Join-Path $dist 'SunMoonDesk.zip'
 if (Test-Path $zip) { Remove-Item $zip -Force }
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ar_zip_' + [guid]::NewGuid().ToString('N'))
-$pasta = Join-Path $tmp 'AcessoRemoto'
+$pasta = Join-Path $tmp 'SunMoonDesk'
 New-Item -ItemType Directory -Path $pasta -Force | Out-Null
 Copy-Item (Join-Path $src '*') $pasta -Recurse -Force
 foreach ($extra in 'README.md', 'README.pt-BR.md', 'README.es.md', 'LICENSE') {
@@ -42,7 +42,7 @@ Compress-Archive -Path $pasta -DestinationPath $zip -Force
 Remove-Item $tmp -Recurse -Force
 
 # ---- EXE (IExpress) ----
-$exe = Join-Path $dist 'AcessoRemoto-Setup.exe'
+$exe = Join-Path $dist 'SunMoonDesk-Setup.exe'
 if (Test-Path $exe) { Remove-Item $exe -Force }
 $arquivos = @(Get-ChildItem $src -File)
 $strings = New-Object System.Collections.ArrayList
@@ -79,7 +79,7 @@ InstallPrompt=
 DisplayLicense=
 FinishMessage=
 TargetName=$exe
-FriendlyName=Acesso Remoto - Instalador v$versao
+FriendlyName=SunMoonDesk - Instalador v$versao
 AppLaunched=cmd /c Instalar.bat
 PostInstallCmd=<None>
 AdminQuietInstCmd=
@@ -90,7 +90,7 @@ SourceFiles0=$src\
 [SourceFiles0]
 $($lista -join "`r`n")
 "@
-$sedPath = Join-Path ([IO.Path]::GetTempPath()) "AcessoRemoto_$PID.SED"
+$sedPath = Join-Path ([IO.Path]::GetTempPath()) "SunMoonDesk_$PID.SED"
 [IO.File]::WriteAllText($sedPath, $sed, [Text.Encoding]::ASCII)
 # O IExpress nao aceita o caminho do .SED entre aspas: se houver espacos, usa o nome curto (8.3).
 $sedArg = $sedPath
@@ -98,5 +98,46 @@ if ($sedArg -match '\s') { $sedArg = (New-Object -ComObject Scripting.FileSystem
 $p = Start-Process -FilePath $iexpress -ArgumentList "/N /Q $sedArg" -Wait -PassThru -WindowStyle Hidden
 Remove-Item $sedPath -Force -ErrorAction SilentlyContinue
 if (-not (Test-Path $exe)) { throw "IExpress nao gerou o exe (codigo $($p.ExitCode))." }
+
+# ---- icone do .exe ----
+# O IExpress nao define icone: troca o grupo de icones padrao (ID 3000) do .exe pelo sunmoondesk.ico usando as
+# funcoes nativas do Windows (BeginUpdateResource/UpdateResource). Falhou? O .exe continua valido, so sem o icone.
+try {
+    if (-not ('SmdIconeExe' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices;
+public static class SmdIconeExe {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr BeginUpdateResource(string f, bool del);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool UpdateResource(IntPtr h, IntPtr type, IntPtr name, ushort lang, byte[] data, uint cb);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool EndUpdateResource(IntPtr h, bool discard);
+    public static void Aplicar(string exe, string ico, int grupoId, int totalAntigos) {
+        byte[] d = File.ReadAllBytes(ico);
+        int n = BitConverter.ToUInt16(d, 4);
+        IntPtr h = BeginUpdateResource(exe, false);
+        if (h == IntPtr.Zero) throw new Exception("BeginUpdateResource falhou: " + Marshal.GetLastWin32Error());
+        bool ok = false;
+        try {
+            byte[] grp = new byte[6 + 14 * n];
+            grp[2] = 1; grp[4] = (byte)n;   // GRPICONDIR: reservado 0, tipo 1 (icone), contagem
+            for (int i = 0; i < n; i++) {
+                int o = 6 + 16 * i;
+                int tam = (int)BitConverter.ToUInt32(d, o + 8), off = (int)BitConverter.ToUInt32(d, o + 12);
+                byte[] img = new byte[tam]; Array.Copy(d, off, img, 0, tam);
+                if (!UpdateResource(h, (IntPtr)3, (IntPtr)(i + 1), 1033, img, (uint)tam)) throw new Exception("UpdateResource(RT_ICON) falhou: " + Marshal.GetLastWin32Error());
+                Array.Copy(d, o, grp, 6 + 14 * i, 12);           // largura, altura, cores, reservado, planos, bits, tamanho
+                Array.Copy(BitConverter.GetBytes((ushort)(i + 1)), 0, grp, 6 + 14 * i + 12, 2);   // ID do RT_ICON
+            }
+            if (!UpdateResource(h, (IntPtr)14, (IntPtr)grupoId, 1033, grp, (uint)grp.Length)) throw new Exception("UpdateResource(RT_GROUP_ICON) falhou: " + Marshal.GetLastWin32Error());
+            for (int k = n + 1; k <= totalAntigos; k++) UpdateResource(h, (IntPtr)3, (IntPtr)k, 1033, null, 0);   // apaga os icones antigos que sobraram
+            ok = true;
+        } finally { EndUpdateResource(h, !ok); }
+    }
+}
+'@
+    }
+    [SmdIconeExe]::Aplicar($exe, (Join-Path $src 'sunmoondesk.ico'), 3000, 13)
+    Write-Host 'Icone aplicado ao .exe.' -ForegroundColor DarkGray
+} catch { Write-Warning ("Nao consegui aplicar o icone ao .exe (segue sem ele): " + $_.Exception.Message) }
+
 Write-Host "Build $versao concluido:" -ForegroundColor Green
 Get-ChildItem $dist | ForEach-Object { '{0,-28} {1,10:N0} bytes' -f $_.Name, $_.Length }

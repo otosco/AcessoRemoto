@@ -1,9 +1,9 @@
 ﻿#requires -Version 5.1
 <#
-  Acesso Remoto - desinstalador. Registrado em Configuracoes > Aplicativos > Acesso Remoto.
+  SunMoonDesk - desinstalador. Registrado em Configuracoes > Aplicativos > SunMoonDesk.
   Abre uma janela para escolher o que remover (pede permissao de administrador sozinho).
   Parametros:
-    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem ACESSOREMOTO_LANG)
+    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem SUNMOONDESK_LANG; ACESSOREMOTO_LANG segue valendo)
     -AppDataOrigem <dir> pasta %APPDATA% do usuario que abriu o desinstalador (usado na elevacao)
     -Demo                monta a janela com dados ficticios, sem remover nada
     -Captura <arquivo>   com -Demo: grava a janela num PNG e sai
@@ -32,9 +32,8 @@ $Script:PastaDados    = Join-Path $env:ProgramData 'AcessoRemoto'
 $Script:ChaveDesinstalar = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcessoRemoto'
 $Script:NomeRegraPainel  = 'AcessoRemoto - Painel Sunshine so via Tailscale'
 $Script:NomesRegrasSunshine = @('AcessoRemoto - Sunshine TCP (Tailscale)', 'AcessoRemoto - Sunshine UDP (Tailscale)')
-$Script:Azul     = [Drawing.Color]::FromArgb(31, 111, 235)
-$Script:Vermelho = [Drawing.Color]::FromArgb(190, 30, 45)
-$Script:Verde    = [Drawing.Color]::FromArgb(20, 130, 60)
+$Script:Vermelho = [SmdTheme]::Err
+$Script:Verde    = [SmdTheme]::Ok
 $Script:UI = $null
 $Script:ModoJanela = $true
 
@@ -66,18 +65,8 @@ function Get-ItensDesinstalacao {
 function New-JanelaDesinstalar {
     param($Itens)
     [System.Windows.Forms.Application]::EnableVisualStyles()
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 'd.janela_titulo')
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(620, 470); $f.Font = New-Object Drawing.Font('Segoe UI', 10)
-    $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
-
-    $topo = New-Object System.Windows.Forms.Panel; $topo.SetBounds(0, 0, 620, 70); $topo.BackColor = $Script:Azul
-    $t1 = New-Object System.Windows.Forms.Label; $t1.Text = (T 'd.banner_titulo'); $t1.ForeColor = 'White'
-    $t1.Font = New-Object Drawing.Font('Segoe UI Semibold', 17); $t1.SetBounds(20, 8, 580, 34)
-    $t2 = New-Object System.Windows.Forms.Label; $t2.Text = ((T 'd.banner_sub') + '   v' + $Script:Versao); $t2.ForeColor = [Drawing.Color]::FromArgb(220, 232, 255)
-    $t2.SetBounds(22, 42, 580, 22)
-    $topo.Controls.AddRange(@($t1, $t2)); $f.Controls.Add($topo)
+    $f = New-FormTema -Titulo (T 'd.janela_titulo') -Largura 620 -Altura 470 -Borda 'FixedSingle'
+    $f.Controls.Add((New-CabecalhoTema -Subtitulo (T 'd.banner_sub') -Direita ('v' + $Script:Versao) -Largura 620 -Altura 70))
 
     $pOp = New-Object System.Windows.Forms.Panel; $pOp.SetBounds(0, 70, 620, 400)
     $pPr = New-Object System.Windows.Forms.Panel; $pPr.SetBounds(0, 70, 620, 400); $pPr.Visible = $false
@@ -87,31 +76,29 @@ function New-JanelaDesinstalar {
     $y = 62; $chks = @{}
     foreach ($it in $Itens) {
         if ($it.Id -eq 'vdd' -and -not $it.Instalado) { continue }   # monitor virtual: so aparece se existir
-        $c = New-Object System.Windows.Forms.CheckBox
-        $c.Text = $it.Texto
-        $c.SetBounds(28, $y, 568, 44)
+        $c = New-CaixaTema $it.Texto 28 $y 568 44
         if (-not $it.Instalado) { $c.Text = ($it.Texto + '  ' + (T 'd.nao_instalado')); $c.Checked = $false; $c.Enabled = $false }
         else { $c.Checked = [bool]$it.Marcado; if ($it.Fixo) { $c.Enabled = $false } }
         $pOp.Controls.Add($c); $chks[$it.Id] = $c
         $y += 46
         if ($it.Aviso -and $it.Instalado) {
-            $a = New-Object System.Windows.Forms.Label; $a.Text = $it.Aviso; $a.ForeColor = $Script:Vermelho
-            $a.Font = New-Object Drawing.Font('Segoe UI', 9); $a.SetBounds(48, ($y - 6), 548, 40)
+            $a = New-Object System.Windows.Forms.Label; $a.Text = $it.Aviso; $a.ForeColor = [SmdTheme]::Err
+            $a.Font = New-Object Drawing.Font('Segoe UI', 9); $a.SetBounds(52, ($y - 6), 544, 40)
             $pOp.Controls.Add($a); $y += 40
         }
     }
-    $btDes = New-Object System.Windows.Forms.Button; $btDes.Text = (T 'd.desinstalar'); $btDes.SetBounds(380, 346, 130, 36)
-    $btDes.FlatStyle = 'Flat'; $btDes.BackColor = $Script:Vermelho; $btDes.ForeColor = 'White'; $btDes.FlatAppearance.BorderSize = 0
-    $btCan = New-Object System.Windows.Forms.Button; $btCan.Text = (T 'g.cancelar'); $btCan.SetBounds(518, 346, 78, 36)
+    $btDes = New-BotaoPerigo (T 'd.desinstalar') 372 344 138 40 11
+    $btCan = New-BotaoSecundario (T 'g.cancelar') 518 344 78 40
     $pOp.Controls.AddRange(@($btDes, $btCan))
 
-    $barra = New-Object System.Windows.Forms.ProgressBar; $barra.SetBounds(24, 18, 572, 18); $barra.Minimum = 0; $barra.Maximum = 100
-    $stat = New-Object System.Windows.Forms.Label; $stat.SetBounds(24, 44, 572, 24)
-    $log = New-Object System.Windows.Forms.TextBox; $log.Multiline = $true; $log.ReadOnly = $true; $log.ScrollBars = 'Vertical'
-    $log.SetBounds(24, 76, 572, 260); $log.BackColor = 'White'; $log.Font = New-Object Drawing.Font('Consolas', 9)
-    $btFim = New-Object System.Windows.Forms.Button; $btFim.Text = (T 'g.fechar'); $btFim.SetBounds(480, 346, 116, 36); $btFim.Enabled = $false
+    $barra = New-BarraTema 24 18 572 20; $barra.Minimum = 0; $barra.Maximum = 100
+    $stat = New-Object System.Windows.Forms.Label; $stat.SetBounds(24, 46, 572, 24)
+    $log = New-CampoTexto 24 78 572 258; $log.Multiline = $true; $log.ReadOnly = $true; $log.ScrollBars = 'Vertical'
+    $log.Font = New-Object Drawing.Font('Consolas', 9)
+    $btFim = New-BotaoSecundario (T 'g.fechar') 480 346 116 38; $btFim.Enabled = $false
     $pPr.Controls.AddRange(@($barra, $stat, $log, $btFim))
     $f.Controls.AddRange(@($pOp, $pPr))
+    Set-TemaControles $f
 
     $Script:UI = @{ Form = $f; PnlOp = $pOp; PnlProg = $pPr; Chk = $chks; BtDes = $btDes; BtCan = $btCan; Barra = $barra; Status = $stat; Log = $log; BtFim = $btFim }
     $Script:Cancelou = $false; $Script:Confirmou = $false; $Script:Rodando = $false
@@ -160,13 +147,14 @@ function Remove-MonitorVirtual {
     return $ok
 }
 
-# Remove o proprio Acesso Remoto: atalhos, regra de firewall, registro, dados do usuario e a pasta do programa.
-function Remove-AcessoRemoto {
+# Remove o proprio SunMoonDesk: atalhos, regra de firewall, registro, dados do usuario e a pasta do programa.
+function Remove-SunMoonDesk {
     param([string]$AppData = $env:APPDATA)
     Set-Location $env:TEMP
     foreach ($pasta in @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonPrograms'),
                          [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
-        foreach ($n in (Get-TextoTodosIdiomas 'i.atalho_nome')) {
+        # os dois nomes: SunMoonDesk (atual) e "Conectar a outro PC" (v1.3.x e anteriores)
+        foreach ($n in ((Get-TextoTodosIdiomas 'i.atalho_nome') + (Get-TextoTodosIdiomas 'i.atalho_nome_antigo'))) {
             $p = Join-Path $pasta ($n + '.lnk')
             if (Test-Path $p) { Remove-Item $p -Force -ErrorAction SilentlyContinue }
         }
@@ -266,7 +254,7 @@ try {
         $feitos++
     }
     & $passo (T 'd.rem_app')
-    Remove-AcessoRemoto -AppData $AppDataOrigem
+    Remove-SunMoonDesk -AppData $AppDataOrigem
     $feitos++
 
     Set-StatusUi $(if ($falhou) { T 'd.fim_problemas' } else { T 'd.fim_ok' }) 100

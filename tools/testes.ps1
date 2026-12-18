@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 <#
-  Testes do Acesso Remoto. NAO instala nada, NAO usa UAC e NAO altera servicos, firewall nem HKLM.
+  Testes do SunMoonDesk. NAO instala nada, NAO usa UAC e NAO altera servicos, firewall nem HKLM.
   Usa uma chave temporaria em HKCU (apagada no fim) e janelas em modo -Demo (dados ficticios).
   Uso:  powershell -STA -File tools\testes.ps1 [-ComBuild]
 #>
@@ -63,13 +63,14 @@ foreach ($k in $Script:Textos['pt'].Keys) {
 Verifica 'mesmos marcadores {0} {1} nas 3 traducoes' ($difPh.Count -eq 0) ($difPh -join ', ')
 Set-Idioma 'es'; Verifica 'T com argumentos (es)' ((T 'i.prog_ja' 'Sunshine') -eq 'Sunshine ya instalado.')
 Set-Idioma 'xx'; Verifica "idioma desconhecido cai em en" ($Script:IdiomaAtual -eq 'en')
-$env:ACESSOREMOTO_LANG = 'pt'; Set-Idioma ''; Verifica 'ACESSOREMOTO_LANG=pt' ($Script:IdiomaAtual -eq 'pt'); Remove-Item Env:\ACESSOREMOTO_LANG
+$env:ACESSOREMOTO_LANG = 'pt'; Set-Idioma ''; Verifica 'ACESSOREMOTO_LANG=pt (nome antigo ainda vale)' ($Script:IdiomaAtual -eq 'pt'); Remove-Item Env:\ACESSOREMOTO_LANG
+$env:SUNMOONDESK_LANG = 'es'; Set-Idioma ''; Verifica 'SUNMOONDESK_LANG=es' ($Script:IdiomaAtual -eq 'es'); Remove-Item Env:\SUNMOONDESK_LANG
 Set-Idioma 'pt'; Verifica 'T com chave inexistente devolve a chave' ((T 'nao.existe') -eq 'nao.existe')
 
 # ---------------------------------------------------------------- 3. funcoes puras
 Write-Host '[3] Funcoes puras' -ForegroundColor Cyan
 . (Join-Path $src 'comum.ps1')
-Verifica 'versao.txt unica = 1.3.2' ((Get-VersaoApp -Pasta $src) -eq '1.3.2') (Get-VersaoApp -Pasta $src)
+Verifica 'versao.txt unica = 1.4.0' ((Get-VersaoApp -Pasta $src) -eq '1.4.0') (Get-VersaoApp -Pasta $src)
 Verifica '1.10.0 > 1.9.0' ((Compare-Versao '1.10.0' '1.9.0') -eq 1)
 Verifica 'v1.2.0 = 1.2.0' ((Compare-Versao 'v1.2.0' '1.2.0') -eq 0)
 Verifica '1.2 = 1.2.0 (completa com zeros)' ((Compare-Versao '1.2' '1.2.0') -eq 0)
@@ -78,9 +79,14 @@ Verifica 'v2.0.0-beta.1 > 1.9.9' ((Compare-Versao 'v2.0.0-beta.1' '1.9.9') -eq 1
 Verifica 'lixo nao quebra' ((Compare-Versao 'abc' '1.0.0') -eq 0)
 Verifica 'Test-NovaVersao v1.3.0 vs 1.2.0' (Test-NovaVersao 'v1.3.0' '1.2.0')
 Verifica 'Test-NovaVersao v1.2.0 vs 1.2.0 = falso' (-not (Test-NovaVersao 'v1.2.0' '1.2.0'))
-$rel = '{"tag_name":"v1.10.0","html_url":"https://github.com/otosco/AcessoRemoto/releases/tag/v1.10.0"}' | ConvertFrom-Json
+$rel = '{"tag_name":"v1.10.0","html_url":"https://github.com/otosco/SunMoonDesk/releases/tag/v1.10.0","assets":[{"name":"SunMoonDesk-Setup.exe","browser_download_url":"https://github.com/otosco/SunMoonDesk/releases/download/v1.10.0/SunMoonDesk-Setup.exe"}]}' | ConvertFrom-Json
 $av = Get-AvisoAtualizacao -Release $rel -VersaoLocal '1.9.0'
 Verifica 'aviso de atualizacao (JSON simulado)' ($av -and $av.Versao -eq '1.10.0' -and $av.Url -like 'https://github.com/*')
+Verifica 'aviso traz o asset SunMoonDesk-Setup.exe' ($av.Asset -eq 'https://github.com/otosco/SunMoonDesk/releases/download/v1.10.0/SunMoonDesk-Setup.exe')
+$relAntiga = '{"tag_name":"v1.3.3","html_url":"https://github.com/otosco/AcessoRemoto/releases/tag/v1.3.3","assets":[{"name":"AcessoRemoto-Setup.exe","browser_download_url":"https://github.com/otosco/AcessoRemoto/releases/download/v1.3.3/AcessoRemoto-Setup.exe"}]}' | ConvertFrom-Json
+Verifica 'aceita tambem o asset antigo AcessoRemoto-Setup.exe' ((Get-AssetInstalador $relAntiga) -like '*/AcessoRemoto-Setup.exe')
+Verifica 'asset de fora do github.com e ignorado' ($null -eq (Get-AssetInstalador ('{"assets":[{"name":"SunMoonDesk-Setup.exe","browser_download_url":"http://x.example/a.exe"}]}' | ConvertFrom-Json)))
+Verifica 'repositorio do update check = otosco/SunMoonDesk' ($Script:RepoGitHub -eq 'otosco/SunMoonDesk')
 Verifica 'sem aviso quando e a mesma versao' ($null -eq (Get-AvisoAtualizacao -Release $rel -VersaoLocal '1.10.0'))
 Verifica 'sem aviso com release nula (sem rede)' ($null -eq (Get-AvisoAtualizacao -Release $null -VersaoLocal '1.0.0'))
 $relRuim = '{"tag_name":"v9.0.0","html_url":"http://malicioso.example/x"}' | ConvertFrom-Json
@@ -127,7 +133,7 @@ Verifica 'diagnostico: JSON vazio/invalido -> generico' ((Get-Diag 'casa-sala' '
 $dg = Get-DiagnosticoHost -HostAlvo '100.101.102.104' -Json $jsonTs
 Verifica 'diagnostico: nome do peer vem do JSON' ($dg.Nome -eq 'casa-sala')
 Verifica 'mensagem: offline cita o PC e o Tailscale' ((Get-MensagemSemResposta -Diagnostico (Get-DiagnosticoHost -HostAlvo 'notebook' -Json $jsonTs) -HostAlvo 'notebook') -eq 'notebook is off or disconnected from Tailscale.')
-Verifica 'mensagem: online cita o Sunshine e o instalador' ((Get-MensagemSemResposta -Diagnostico $dg -HostAlvo '100.101.102.104') -like 'casa-sala is online, but its Sunshine did not answer.*run the Acesso Remoto installer again*')
+Verifica 'mensagem: online cita o Sunshine e o instalador' ((Get-MensagemSemResposta -Diagnostico $dg -HostAlvo '100.101.102.104') -like 'casa-sala is online, but its Sunshine did not answer.*run the SunMoonDesk installer again*')
 Verifica 'mensagem: generico mantem c.sem_resposta' ((Get-MensagemSemResposta -Diagnostico (Get-DiagnosticoHost -HostAlvo '192.168.0.50' -Json $jsonTs) -HostAlvo '192.168.0.50') -eq (T 'c.sem_resposta' '192.168.0.50'))
 
 # --- GET contra o painel local com usuario/senha de teste (nao altera nada); sem Sunshine local o estado e 'erro'
@@ -155,10 +161,13 @@ $chaveTeste = 'HKCU:\Software\AcessoRemotoTeste_' + [guid]::NewGuid().ToString('
 try {
     Set-RegistroDesinstalacao -Caminho $chaveTeste -Versao '1.2.0' -Pasta 'C:\Program Files\AcessoRemoto' -Icone 'C:\x\Moonlight.exe'
     $k = Get-ItemProperty $chaveTeste
-    Verifica 'Uninstall: DisplayName/Version/Publisher' ($k.DisplayName -eq 'Acesso Remoto' -and $k.DisplayVersion -eq '1.2.0' -and $k.Publisher -eq 'AcessoRemoto')
+    Verifica 'Uninstall: DisplayName/Version/Publisher' ($k.DisplayName -eq 'SunMoonDesk' -and $k.DisplayVersion -eq '1.2.0' -and $k.Publisher -eq 'SunMoonDesk')
+    Verifica 'Uninstall: Comments traz a descricao oficial' ($k.Comments -like 'Acesso remoto de baixa*' -or $k.Comments -like 'Low-latency remote desktop*')
     Verifica 'Uninstall: InstallLocation/DisplayIcon' ($k.InstallLocation -eq 'C:\Program Files\AcessoRemoto' -and $k.DisplayIcon -eq 'C:\x\Moonlight.exe')
     Verifica 'Uninstall: NoModify/NoRepair = 1' ($k.NoModify -eq 1 -and $k.NoRepair -eq 1)
     Verifica 'Uninstall: UninstallString roda desinstalar.ps1' ($k.UninstallString -like '*powershell.exe*' -and $k.UninstallString -like '*desinstalar.ps1"')
+    Set-RegistroDesinstalacao -Caminho $chaveTeste -Versao '1.4.0' -Pasta 'C:\Program Files\AcessoRemoto'
+    Verifica 'Uninstall: DisplayIcon padrao = sunmoondesk.ico da pasta instalada' ((Get-ItemProperty $chaveTeste).DisplayIcon -eq 'C:\Program Files\AcessoRemoto\sunmoondesk.ico')
 } finally { Remove-Item $chaveTeste -Recurse -Force -ErrorAction SilentlyContinue }
 Verifica 'chave de teste apagada' (-not (Test-Path $chaveTeste))
 Verifica 'chave real (HKLM) usada pelo instalador' ($Script:ChaveDesinstalar -eq 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\AcessoRemoto')
@@ -205,6 +214,38 @@ Verifica 'assinatura: portas/enderecos diferentes -> diferente (regra seria recr
 $desinstTxt = [IO.File]::ReadAllText((Join-Path $src 'desinstalar.ps1'), [Text.Encoding]::UTF8)
 Verifica 'desinstalador remove as duas regras novas' ($desinstTxt.Contains("'" + $rg[0].DisplayName + "'") -and $desinstTxt.Contains("'" + $rg[1].DisplayName + "'"))
 
+# --- v1.4.0: SunMoonDesk (nome novo, compatibilidade com quem ja instalou, icone, tema)
+foreach ($l in 'pt', 'en', 'es') {
+    Verifica "atalho novo em $l = SunMoonDesk (descricao 'Conectar a outro PC')" ($Script:Textos[$l]['i.atalho_nome'] -eq 'SunMoonDesk' -and ($Script:Textos[$l]['i.atalho_desc'] -like 'Conect*' -or $Script:Textos[$l]['i.atalho_desc'] -like 'Connect*'))
+}
+$antigos = @(Get-TextoTodosIdiomas 'i.atalho_nome_antigo')
+Verifica 'nomes antigos de atalho (pt/en/es) guardados para remover' (($antigos -contains 'Conectar a outro PC') -and ($antigos -contains 'Connect to another PC') -and ($antigos -contains 'Conectar a otro PC'))
+$visiveis = @()
+foreach ($l in 'pt', 'en', 'es') { foreach ($k in $Script:Textos[$l].Keys) { if ($Script:Textos[$l][$k] -cmatch 'Acesso Remoto|AcessoRemoto') { $visiveis += "$l/$k" } } }
+Verifica 'nenhum texto visivel (3 idiomas) ainda diz "Acesso Remoto"/"AcessoRemoto"' ($visiveis.Count -eq 0) ($visiveis -join ', ')
+Verifica 'descricao oficial nos 3 idiomas (Sunshine + Moonlight + Tailscale)' (@('pt', 'en', 'es' | Where-Object { $Script:Textos[$_]['g.descricao'] -like '*Sunshine + Moonlight + Tailscale' }).Count -eq 3)
+Verifica 'ex-nome: pasta/dados/firewall/chave mantidos (compatibilidade)' ($Script:DestinoApp -like '*\AcessoRemoto' -and $Script:PastaDados -like '*\AcessoRemoto' -and $Script:NomeRegraPainel -eq 'AcessoRemoto - Painel Sunshine so via Tailscale')
+$instTxt0 = [IO.File]::ReadAllText((Join-Path $src 'instalar.ps1'), [Text.Encoding]::UTF8)
+$desTxt0 = [IO.File]::ReadAllText((Join-Path $src 'desinstalar.ps1'), [Text.Encoding]::UTF8)
+Verifica 'instalador remove os atalhos antigos (Area de Trabalho publica e Menu Iniciar) ao criar os novos' ($instTxt0 -match "Get-TextoTodosIdiomas 'i\.atalho_nome_antigo'" -and $instTxt0 -match 'CommonDesktopDirectory' -and $instTxt0 -match 'CommonPrograms' -and $instTxt0 -match 'Remove-Item \$velho')
+Verifica 'desinstalador remove os dois nomes de atalho (novo e antigo)' ($desTxt0 -match "Get-TextoTodosIdiomas 'i\.atalho_nome'\) \+ \(Get-TextoTodosIdiomas 'i\.atalho_nome_antigo'")
+Verifica 'instalador copia o icone e o tema para a pasta do programa' ($instTxt0 -match "'sunmoondesk\.ico'" -and $instTxt0 -match "'tema\.ps1'")
+Verifica 'atalho e DisplayIcon usam o sunmoondesk.ico instalado' ($instTxt0 -match 'Join-Path \$Script:DestinoApp ''sunmoondesk\.ico''' -and $instTxt0 -match '\$lnk\.IconLocation = \$icone' -and $instTxt0 -match '-Icone \$\(if \(Test-Path \$ico\)')
+$icoBytes = [IO.File]::ReadAllBytes((Join-Path $src 'sunmoondesk.ico'))
+$icoN = [BitConverter]::ToUInt16($icoBytes, 4)
+$icoTam = @(0..($icoN - 1) | ForEach-Object { $w = $icoBytes[6 + 16 * $_]; if ($w -eq 0) { 256 } else { $w } })
+Verifica 'src\sunmoondesk.ico presente (ICO com 16..256 px)' ($icoBytes[0] -eq 0 -and $icoBytes[2] -eq 1 -and $icoTam -contains 16 -and $icoTam -contains 256) ($icoTam -join ',')
+Verifica 'todas as janelas usam o tema (SmdForm via New-FormTema; nenhuma Form crua)' (@('conectar.ps1', 'instalar.ps1', 'desinstalar.ps1' | Where-Object { [IO.File]::ReadAllText((Join-Path $src $_), [Text.Encoding]::UTF8) -match 'New-Object System\.Windows\.Forms\.Form\b' }).Count -eq 0)
+Verifica 'tema: tipos compilados e paleta (sol #FFC43D, lua #D6DEFF, fundo #101434)' (('SmdForm' -as [type]) -and ('SmdButton' -as [type]) -and ('SmdHeader' -as [type]) -and [SmdTheme]::Sun1.ToArgb() -eq [Drawing.Color]::FromArgb(255, 196, 61).ToArgb() -and [SmdTheme]::Moon.ToArgb() -eq [Drawing.Color]::FromArgb(214, 222, 255).ToArgb() -and [SmdTheme]::BgTop.ToArgb() -eq [Drawing.Color]::FromArgb(16, 20, 52).ToArgb())
+Verifica 'tema: funcoes reutilizaveis existem' (@('New-BotaoPrimario', 'New-BotaoSecundario', 'New-CartaoTema', 'New-CabecalhoTema', 'New-CampoTexto', 'New-ComboTema', 'New-FormTema', 'Set-TemaControles' | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }).Count -eq 0)
+$fT = New-FormTema -Titulo 'teste' -Largura 300 -Altura 200
+$bP = New-BotaoPrimario 'Ok' 10 10 80 30; $bS = New-BotaoSecundario 'Cancelar' 100 10 80 30
+$fT.Controls.AddRange(@($bP, $bS, (New-CartaoTema 'Cartao' 10 60 200 80), (New-ComboTema 10 150 100), (New-CampoTexto 120 150 100 26)))
+Verifica 'tema: janela, botoes, cartao, combo e campo instanciam' ($fT.Controls.Count -eq 5 -and $bP.Kind -eq 'primary' -and $bS.Kind -eq 'secondary')
+$fT.Dispose()
+$nomesTxt = foreach ($rel in 'README.md', 'README.pt-BR.md', 'README.es.md', '.github\workflows\release.yml', 'build.ps1') { [IO.File]::ReadAllText((Join-Path $raiz $rel), [Text.Encoding]::UTF8) }
+Verifica 'READMEs, workflow e build usam SunMoonDesk-Setup.exe (nenhum AcessoRemoto-Setup.exe)' (@($nomesTxt | Where-Object { $_ -match 'AcessoRemoto-Setup\.exe' }).Count -eq 0 -and @($nomesTxt | Where-Object { $_ -match 'SunMoonDesk-Setup\.exe' }).Count -eq 5)
+Verifica 'READMEs: banner, descricao oficial e link de download da release' (@('README.md', 'README.pt-BR.md', 'README.es.md' | Where-Object { $c = [IO.File]::ReadAllText((Join-Path $raiz $_), [Text.Encoding]::UTF8); $c.Contains('docs/brand/banner.png') -and $c.Contains('Sunshine + Moonlight + Tailscale') -and $c.Contains('https://github.com/otosco/SunMoonDesk/releases/latest/download/SunMoonDesk-Setup.exe') }).Count -eq 3)
 # --- seguranca de terceiros (objetos simulados; Defender ignorado)
 $fwSim = @([pscustomobject]@{ displayName = 'Windows Firewall' }, [pscustomobject]@{ displayName = 'Kaspersky Internet Security' })
 $avSim = @([pscustomobject]@{ displayName = 'Windows Defender' }, [pscustomobject]@{ displayName = 'Kaspersky Internet Security' }, [pscustomobject]@{ displayName = 'Avast Free Antivirus' })
@@ -464,8 +505,27 @@ Remove-Item $tmpPrints -Recurse -Force -ErrorAction SilentlyContinue
 if ($ComBuild) {
     Write-Host '[6] build.ps1 e extracao do .exe' -ForegroundColor Cyan
     & (Join-Path $raiz 'build.ps1') | Out-Host
-    $exe = Join-Path $raiz 'dist\AcessoRemoto-Setup.exe'
-    Verifica 'dist\AcessoRemoto-Setup.exe gerado' (Test-Path $exe)
+    $exe = Join-Path $raiz 'dist\SunMoonDesk-Setup.exe'
+    Verifica 'dist\SunMoonDesk-Setup.exe gerado' (Test-Path $exe)
+    Verifica 'dist\SunMoonDesk.zip gerado' (Test-Path (Join-Path $raiz 'dist\SunMoonDesk.zip'))
+    # icone no .exe: o grupo de icones (RT_GROUP_ICON) do exe tem as mesmas imagens do .ico
+    if (-not ('SmdTesteRes' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class SmdTesteRes {
+    delegate bool EnumNames(IntPtr h, IntPtr type, IntPtr name, IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryEx(string f, IntPtr h, uint fl);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool EnumResourceNames(IntPtr h, IntPtr type, EnumNames cb, IntPtr p);
+    [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr h);
+    public static int Contar(string f, int type) {
+        IntPtr h = LoadLibraryEx(f, IntPtr.Zero, 2); if (h == IntPtr.Zero) return -1;
+        int n = 0; EnumResourceNames(h, (IntPtr)type, delegate(IntPtr hh, IntPtr t, IntPtr nm, IntPtr p) { n++; return true; }, IntPtr.Zero);
+        FreeLibrary(h); return n;
+    }
+}
+"@
+    }
+    Verifica ('o .exe tem o icone do SunMoonDesk (RT_ICON = {0} imagens do .ico)' -f $icoN) (([SmdTesteRes]::Contar($exe, 3) -eq $icoN) -and ([SmdTesteRes]::Contar($exe, 14) -eq 1)) ('RT_ICON=' + [SmdTesteRes]::Contar($exe, 3) + ' RT_GROUP_ICON=' + [SmdTesteRes]::Contar($exe, 14))
     $ext = Join-Path ([IO.Path]::GetTempPath()) ('ar_ext_' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $ext | Out-Null
     $p = Start-Process -FilePath $exe -ArgumentList "/T:`"$ext`" /C /Q" -Wait -PassThru

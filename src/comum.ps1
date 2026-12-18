@@ -1,12 +1,16 @@
 ﻿#requires -Version 5.1
 <#
-  Acesso Remoto - funcoes compartilhadas (versao, comparacao de versoes, execucao de programas,
+  SunMoonDesk - funcoes compartilhadas (versao, comparacao de versoes, execucao de programas,
   leitura do "Self" do Tailscale, captura de janelas para os prints do README).
-  Carregado com ". comum.ps1" pelos outros scripts.
+  Carregado com ". comum.ps1" pelos outros scripts. Tambem carrega o tema visual (tema.ps1).
 #>
 $Script:DirComum    = $PSScriptRoot
 $Script:ModoJanela  = $false     # o instalador liga isto quando usa a janela (sem console)
-$Script:RepoGitHub  = 'otosco/AcessoRemoto'
+$Script:RepoGitHub  = 'otosco/SunMoonDesk'   # o GitHub redireciona o nome antigo (otosco/AcessoRemoto)
+# Nomes aceitos para o instalador na release (o novo e o antigo)
+$Script:NomesAssetInstalador = @('SunMoonDesk-Setup.exe', 'AcessoRemoto-Setup.exe')
+
+. (Join-Path $PSScriptRoot 'tema.ps1')
 
 # ------------------------------------------------------------------ versao
 # Versao unica: arquivo versao.txt ao lado dos scripts.
@@ -104,8 +108,30 @@ function Save-FormPng {
     for ($i = 0; $i -lt 6; $i++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 60 }
     $bmp = New-Object Drawing.Bitmap($Form.Width, $Form.Height)
     try {
-        $Form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $Form.Width, $Form.Height)))
-        $bmp.Save($Caminho, [Drawing.Imaging.ImageFormat]::Png)
+        # PrintWindow(PW_RENDERFULLCONTENT) traz a barra de titulo escura do DWM; se falhar, DrawToBitmap (barra clara)
+        $ok = $false
+        try {
+            if (-not ('SmdCaptura' -as [type])) {
+                Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class SmdCaptura { [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, int[] v, int size); }'
+            }
+            $g = [Drawing.Graphics]::FromImage($bmp)
+            try { $hdc = $g.GetHdc(); try { $ok = [SmdCaptura]::PrintWindow($Form.Handle, $hdc, 2) } finally { $g.ReleaseHdc($hdc) } } finally { $g.Dispose() }
+        } catch { $ok = $false }
+        if (-not $ok) { $Form.DrawToBitmap($bmp, (New-Object Drawing.Rectangle(0, 0, $Form.Width, $Form.Height))) }
+        $final = $bmp
+        if ($ok) {
+            # corta as bordas invisiveis do DWM (sombra/redimensionamento) para ficar so a janela visivel
+            try {
+                $v = New-Object int[] 4
+                if (([SmdCaptura]::DwmGetWindowAttribute($Form.Handle, 9, $v, 16)) -eq 0) {
+                    $l = $v[0] - $Form.Left; $tp = $v[1] - $Form.Top; $w = $v[2] - $v[0]; $h = $v[3] - $v[1]
+                    if ($l -ge 0 -and $tp -ge 0 -and $w -gt 100 -and $h -gt 100 -and ($l + $w) -le $bmp.Width -and ($tp + $h) -le $bmp.Height) {
+                        $final = $bmp.Clone((New-Object Drawing.Rectangle($l, $tp, $w, $h)), $bmp.PixelFormat)
+                    }
+                }
+            } catch { $final = $bmp }
+        }
+        try { $final.Save($Caminho, [Drawing.Imaging.ImageFormat]::Png) } finally { if ($final -ne $bmp) { $final.Dispose() } }
     } finally { $bmp.Dispose() }
     $Form.Hide()
 }
@@ -154,5 +180,18 @@ function Get-AvisoAtualizacao {
     if (-not (Test-NovaVersao -TagRemota ([string]$Release.tag_name) -VersaoLocal $VersaoLocal)) { return $null }
     $url = [string]$Release.html_url
     if ($url -notmatch '^https://github\.com/') { $url = "https://github.com/$Script:RepoGitHub/releases/latest" }
-    return [pscustomobject]@{ Versao = (([string]$Release.tag_name) -replace '^[vV]', ''); Url = $url }
+    return [pscustomobject]@{ Versao = (([string]$Release.tag_name) -replace '^[vV]', ''); Url = $url; Asset = (Get-AssetInstalador $Release) }
+}
+
+# URL do instalador na release (SunMoonDesk-Setup.exe ou, nas releases antigas, AcessoRemoto-Setup.exe).
+# $null se a release nao tiver o asset ou se a URL nao for do github.com.
+function Get-AssetInstalador {
+    param($Release)
+    if (-not $Release) { return $null }
+    foreach ($nome in $Script:NomesAssetInstalador) {
+        foreach ($a in @($Release.assets)) {
+            if ($a -and [string]$a.name -eq $nome -and [string]$a.browser_download_url -match '^https://github\.com/') { return [string]$a.browser_download_url }
+        }
+    }
+    return $null
 }

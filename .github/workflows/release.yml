@@ -1,7 +1,7 @@
 name: release
 
 # Ao enviar uma tag vX.Y.Z, compila o instalador (IExpress, nativo do Windows)
-# e publica AcessoRemoto-Setup.exe na release da tag, com o SHA-256 nas notas.
+# e publica SunMoonDesk-Setup.exe (e SunMoonDesk.zip) na release da tag, com o SHA-256 nas notas.
 on:
   push:
     tags: ['v*']
@@ -43,7 +43,7 @@ jobs:
         id: hash
         shell: powershell
         run: |
-          $h = (Get-FileHash dist/AcessoRemoto-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          $h = (Get-FileHash dist/SunMoonDesk-Setup.exe -Algorithm SHA256).Hash.ToLower()
           "sha256=$h" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "SHA-256: $h"
 
@@ -57,27 +57,29 @@ jobs:
           # "release not found" no gh e esperado na primeira vez: nao pode derrubar o passo.
           $ErrorActionPreference = 'Continue'
           $linhas = @(
-            "## Acesso Remoto $env:TAG",
+            "## SunMoonDesk $env:TAG",
             "",
-            "Baixe **AcessoRemoto-Setup.exe**, de dois cliques e siga a janela de instalacao. / Download **AcessoRemoto-Setup.exe**, double-click it and follow the install window.",
+            "**SunMoonDesk** - acesso remoto de baixa latencia entre seus PCs (Sunshine + Moonlight + Tailscale) / Low-latency remote desktop between your PCs (Sunshine + Moonlight + Tailscale).",
             "",
-            "**SHA-256** (AcessoRemoto-Setup.exe):",
+            "Baixe **SunMoonDesk-Setup.exe**, de dois cliques e siga a janela de instalacao. / Download **SunMoonDesk-Setup.exe**, double-click it and follow the install window.",
+            "",
+            "**SHA-256** (SunMoonDesk-Setup.exe):",
             "",
             ('`' + $env:SHA256 + '`'),
             "",
             "Para conferir / To verify:",
             "",
-            '`Get-FileHash .\AcessoRemoto-Setup.exe -Algorithm SHA256`',
+            '`Get-FileHash .\SunMoonDesk-Setup.exe -Algorithm SHA256`',
             "",
             'O Windows pode mostrar "O Windows protegeu o computador" porque o .exe nao tem assinatura paga: Mais informacoes > Executar assim mesmo. / Windows may show "Windows protected your PC" because the .exe has no paid code signature: More info > Run anyway.'
           )
           Set-Content -Path notas.md -Value ($linhas -join "`n") -Encoding utf8
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG dist/AcessoRemoto-Setup.exe --clobber
+            gh release upload $env:TAG dist/SunMoonDesk-Setup.exe dist/SunMoonDesk.zip --clobber
             if ($LASTEXITCODE -ne 0) { exit 1 }
             gh release edit $env:TAG --notes-file notas.md
           } else {
-            gh release create $env:TAG dist/AcessoRemoto-Setup.exe --title "Acesso Remoto $env:TAG" --notes-file notas.md --verify-tag
+            gh release create $env:TAG dist/SunMoonDesk-Setup.exe dist/SunMoonDesk.zip --title "SunMoonDesk $env:TAG" --notes-file notas.md --verify-tag
           }
           if ($LASTEXITCODE -ne 0) { exit 1 }

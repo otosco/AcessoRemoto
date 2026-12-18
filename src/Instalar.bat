@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Acesso Remoto - Instalador
+title SunMoonDesk - Instalador
 cd /d "%~dp0"
 
 rem O IExpress roda 32 bits no Windows x64: relanca em 64 bits (Sysnative).
@@ -32,6 +32,6 @@ if /i "%JANELA%"=="Normal" (
     echo.
     pause
 ) else (
-    "%PS%" -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0instalar.ps1" %* > "%TEMP%\AcessoRemoto-instalar-console.log" 2>&1
+    "%PS%" -STA -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0instalar.ps1" %* > "%TEMP%\SunMoonDesk-instalar-console.log" 2>&1
 )
 exit /b %errorlevel%

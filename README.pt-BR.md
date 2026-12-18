@@ -1,16 +1,31 @@
-# Acesso Remoto
+<p align="center"><a href="https://github.com/otosco/SunMoonDesk"><img src="docs/brand/banner.png" alt="SunMoonDesk - acesso remoto de baixa latência entre seus PCs" width="100%"></a></p>
+
+# SunMoonDesk
 
 [English](README.md) · **Português** · [Español](README.es.md)
 
+**Acesso remoto de baixa latência entre seus PCs — Sunshine + Moonlight + Tailscale**
+
+> Antes chamado **Acesso Remoto**. É o mesmo projeto, com nome e visual novos: se você já instalou, é só rodar o novo instalador, que atualiza por cima.
+
+**[Baixar SunMoonDesk-Setup.exe](https://github.com/otosco/SunMoonDesk/releases/latest/download/SunMoonDesk-Setup.exe)** · [Todas as versões](https://github.com/otosco/SunMoonDesk/releases)
+
 Acesse seus PCs Windows de qualquer lugar, com a fluidez de um jogo e o login de um AnyDesk: **escolha o PC, digite a senha, pronto.**
 
-Gratuito, sem licença e sem servidor de terceiros no meio da sua imagem. Por baixo, usa três programas de código aberto:
+Gratuito, sem licença e sem servidor de terceiros no meio da sua imagem. Por baixo, usa programas de código aberto:
 
-| Programa | Papel |
+| Componente | Papel |
 |---|---|
 | [Sunshine](https://github.com/LizardByte/Sunshine) | Transmite a tela deste PC (usa a placa de vídeo: NVIDIA, AMD ou Intel) |
 | [Moonlight](https://moonlight-stream.org) | Mostra a tela do outro PC e envia mouse e teclado |
 | [Tailscale](https://tailscale.com) | Cria uma rede privada e criptografada entre os seus PCs, sem abrir portas no roteador |
+| [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | Monitor virtual opcional, para usar um PC com o monitor desligado |
+
+### Por que baixa latência
+
+- **Codificação por hardware no PC que transmite.** O Sunshine usa o codificador de vídeo da placa de vídeo (**NVENC** na NVIDIA, **AMF** na AMD, **Quick Sync** na Intel): cada quadro é comprimido em poucos milissegundos, sem pesar no processador.
+- **Transmissão moderna.** O Moonlight também decodifica por hardware e pode usar **H.265 (HEVC)** ou **AV1** quando os dois PCs aceitam, com até **120 FPS** e **4K**.
+- **Conexão direta.** O Tailscale (WireGuard) tenta ligar os dois PCs **ponto a ponto**: sempre que o caminho direto é possível, nenhum servidor intermediário toca no seu vídeo (se não der, ele usa um retransmissor, que é mais lento).
 
 O programa fala **português (Brasil), inglês e espanhol** e escolhe sozinho o idioma do seu Windows.
 
@@ -25,7 +40,7 @@ O programa fala **português (Brasil), inglês e espanhol** e escolhe sozinho o 
 
 ## 1. Instalar (em cada PC)
 
-1. Baixe o **`AcessoRemoto-Setup.exe`** na [última release](https://github.com/otosco/AcessoRemoto/releases/latest) e dê dois cliques.
+1. Baixe o **`SunMoonDesk-Setup.exe`** na [última release](https://github.com/otosco/SunMoonDesk/releases/latest) e dê dois cliques.
 2. O Windows vai pedir permissão de administrador: aceite.
 3. Na janela de instalação, deixe **Monitor virtual** desmarcado, a não ser que vá usar o PC com o monitor desligado (ele instala um driver extra, por isso é uma opção avançada).
 4. Clique em **Instalar** e acompanhe as etapas. Quando pedir, **entre no Tailscale**: o navegador abre sozinho, e a janela também mostra o link.
@@ -52,14 +67,14 @@ Na primeira vez que você abre o `.exe`, o Windows pode mostrar uma tela azul **
 Se quiser ter certeza de que o arquivo é o publicado aqui, confira a impressão digital SHA-256 dele. A página da release mostra o valor esperado. No PowerShell, na pasta onde baixou:
 
 ```powershell
-Get-FileHash .\AcessoRemoto-Setup.exe -Algorithm SHA256
+Get-FileHash .\SunMoonDesk-Setup.exe -Algorithm SHA256
 ```
 
 O `Hash` que aparece precisa ser idêntico ao SHA-256 das notas da release. Se for diferente, não execute o arquivo.
 
 ## 2. Conectar
 
-1. Abra **"Conectar a outro PC"** (ícone na Área de Trabalho).
+1. Abra o **SunMoonDesk** (ícone na Área de Trabalho ou no menu Iniciar; abre a janela do Conectar).
 2. Escolha o PC na lista (ela mostra quais estão online).
 3. Digite a **senha de acesso daquele PC** e deixe marcado **"Lembrar neste PC"**.
 4. Clique em **Conectar**. A tela do outro PC abre.
@@ -139,23 +154,23 @@ Pronto: no celular, toque no PC para conectar. Isso só é feito uma vez por apa
 | O PC não aparece na lista | Ele precisa estar ligado e logado no Tailscale com a **mesma conta** (ou compartilhado com você). Clique em **Atualizar**. |
 | "Senha incorreta" | Confira a senha de acesso **do outro PC**. Se esqueceu, abra o Conectar naquele PC e use **Trocar senha de acesso**. |
 | "Não consegui falar com…" | O outro PC está desligado, sem internet ou com o Tailscale desconectado (ícone do Tailscale perto do relógio). |
-| O PC aparece online mas não conecta | O Sunshine dele não respondeu. No outro PC: rode o instalador do Acesso Remoto de novo (ele libera o firewall para o Tailscale e reinicia o Sunshine). Se tiver antivírus com firewall próprio, libere o Sunshine nele. |
+| O PC aparece online mas não conecta | O Sunshine dele não respondeu. No outro PC: rode o instalador do SunMoonDesk de novo (ele libera o firewall para o Tailscale e reinicia o Sunshine). Se tiver antivírus com firewall próprio, libere o Sunshine nele. |
 | O pedido de pareamento não aparece / "PC inesperado" (`Found unexpected PC`) | Acontece quando o outro PC mudou de identidade (ex.: Sunshine reinstalado ou senha trocada em versão antiga) e o Moonlight ainda guarda o cadastro velho dele. A partir da v1.3.2 o **Conectar resolve sozinho**: detecta, apaga só esse PC do cadastro do Moonlight e refaz o pareamento. Plano B manual: abra o Moonlight, clique com o botão direito no PC e escolha **Excluir PC** (Delete PC); depois conecte de novo pelo Conectar. |
 | Imagem travando | No Moonlight, ⚙ → baixe a **taxa de bits** (ex.: 10–20 Mbps) ou a resolução. |
 | Tela preta com o monitor desligado | Rode o instalador de novo, marque **Monitor virtual** (avançado) e instale. |
 | A janela do instalador não aparece | Rode `Instalar.bat -SemJanela` (do zip) para ver a versão em console; o log fica em `C:\ProgramData\AcessoRemoto\instalar.log`. |
 
-**Logs (nenhum contém senha):**
+**Logs (nenhum contém senha).** As pastas de dados mantêm de propósito o nome antigo `AcessoRemoto`, para que quem instalou antes da troca de nome atualize por cima:
 - Instalador: `C:\ProgramData\AcessoRemoto\instalar.log`
 - Conectar: `%LOCALAPPDATA%\AcessoRemoto\conectar.log`
 
 ## Desinstalar
 
-Abra **Configurações → Aplicativos → Aplicativos instalados → Acesso Remoto → Desinstalar**. Uma janela deixa você escolher o que remover:
+Abra **Configurações → Aplicativos → Aplicativos instalados → SunMoonDesk → Desinstalar**. Uma janela deixa você escolher o que remover:
 
 ![Desinstalador](docs/img/pt/desinstalador.png)
 
-- **Acesso Remoto** (atalhos, pasta do programa, regra de firewall do painel, senhas lembradas): sempre.
+- **SunMoonDesk** (atalhos, pasta do programa, regra de firewall do painel, senhas lembradas): sempre.
 - **Sunshine**, **Moonlight** e o **monitor virtual** (se instalado): marcados por padrão.
 - **Tailscale**: **desmarcado** por padrão, porque remover corta o acesso remoto (e outros programas seus podem usá-lo).
 
@@ -167,10 +182,10 @@ Ele pede confirmação antes de fazer qualquer coisa.
 <summary>Para quem quer mexer no código</summary>
 
 - `src/instalar.ps1`: instalador com janela (winget, serviço, firewall, encoder pela GPU, Tailscale, senha de acesso, atalhos, entrada em "Aplicativos"). Parâmetros: `-SemJanela` (console), `-MonitorVirtual` / `-SemMonitorVirtual`, `-SenhaAcesso`, `-SoSenha`, `-Idioma pt|en|es`.
-- `src/conectar.ps1`: janela "Conectar a outro PC" (lista do Tailscale, pareamento automático, Moonlight, painel "Este PC", aviso de atualização).
+- `src/conectar.ps1`: janela do Conectar (SunMoonDesk) (lista do Tailscale, pareamento automático, Moonlight, painel "Este PC", aviso de atualização).
 - `src/desinstalar.ps1`: o desinstalador registrado em Aplicativos do Windows.
-- `src/idioma.ps1`: traduções (`T 'chave'`; tabelas pt, en, es). `src/comum.ps1`: funções compartilhadas. `src/versao.txt`: o número de versão, em um só lugar.
-- `build.ps1`: gera `dist/AcessoRemoto-Setup.exe` (IExpress, nativo do Windows) e `dist/AcessoRemoto.zip`.
+- `src/idioma.ps1`: traduções (`T 'chave'`; tabelas pt, en, es). `src/comum.ps1`: funções compartilhadas. `src/tema.ps1`: o tema visual (paleta, controles desenhados, cabeçalho). `src/sunmoondesk.ico`: o ícone (imagens da marca em `docs/brand`). `src/versao.txt`: o número de versão, em um só lugar.
+- `build.ps1`: gera `dist/SunMoonDesk-Setup.exe` (IExpress, nativo do Windows) e `dist/SunMoonDesk.zip`.
 - `tools/testes.ps1`: testes (parse, chaves de idioma, funções puras, janelas em modo demo, prints sem dados reais; `-ComBuild` também gera e abre o exe). `tools/gerar-prints.ps1`: refaz `docs/img` a partir das janelas reais com dados inventados (`-Demo`).
 - Releases: envie uma tag `vX.Y.Z` igual à de `src/versao.txt`; o `.github/workflows/release.yml` compila o exe e publica com o SHA-256.
 

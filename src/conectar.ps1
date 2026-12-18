@@ -1,9 +1,9 @@
 ﻿#requires -Version 5.1
 <#
-  Conectar a outro PC - escolhe o PC, digita a senha de acesso (uma vez) e conecta (Moonlight -> Sunshine).
+  SunMoonDesk (Conectar) - escolhe o PC, digita a senha de acesso (uma vez) e conecta (Moonlight -> Sunshine).
   Mostra tambem os dados deste PC (nome/IP Tailscale), troca de senha de acesso e aviso de versao nova.
   Parametros:
-    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem ACESSOREMOTO_LANG)
+    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem SUNMOONDESK_LANG; ACESSOREMOTO_LANG segue valendo)
     -Demo [parear]       monta a janela (ou, com "parear", o dialogo Parear celular) com dados ficticios, sem tocar na rede
     -Captura <arquivo>   com -Demo: grava a janela num PNG e sai
     -TesteSemJanela      monta o formulario e descarta (teste)
@@ -412,28 +412,30 @@ function Send-PinSunshine {
 function Show-Credenciais {
     # Retorna @{Usuario;Senha;Lembrar} ou $null (cancelou). Usuario padrão: acesso.
     param([string]$HostAlvo, [string]$Aviso = '')
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 'c.cred_titulo' $HostAlvo)
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(420, 220); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
+    $f = New-FormTema -Titulo (T 'c.cred_titulo' $HostAlvo) -Largura 420 -Altura 286
+    $f.TopMost = $true
+    $cab = New-CabecalhoTema -Subtitulo (T 'c.cred_titulo' $HostAlvo) -Largura 420 -Altura 52 -TamanhoNome 15
     $l = New-Object System.Windows.Forms.Label
     $l.Text = (T 'c.cred_intro' $HostAlvo)
-    $l.SetBounds(16, 12, 388, 44)
-    $la = New-Object System.Windows.Forms.Label; $la.ForeColor = [Drawing.Color]::FromArgb(190, 30, 45); $la.Text = $Aviso; $la.SetBounds(16, 58, 388, 22)
-    $lu = New-Object System.Windows.Forms.Label; $lu.Text = (T 'c.cred_usuario'); $lu.SetBounds(16, 90, 100, 22); $lu.Visible = $false
-    $tu = New-Object System.Windows.Forms.TextBox; $tu.SetBounds(120, 87, 284, 26); $tu.Text = 'acesso'; $tu.Visible = $false
-    $ls = New-Object System.Windows.Forms.Label; $ls.Text = (T 'c.cred_senha'); $ls.SetBounds(16, 90, 100, 22)
-    $ts = New-Object System.Windows.Forms.TextBox; $ts.SetBounds(120, 87, 284, 26); $ts.UseSystemPasswordChar = $true
-    $lem = New-Object System.Windows.Forms.CheckBox; $lem.Text = (T 'c.cred_lembrar'); $lem.Checked = $true; $lem.SetBounds(120, 120, 284, 24)
-    $lk = New-Object System.Windows.Forms.LinkLabel; $lk.Text = (T 'c.cred_outro_usuario'); $lk.Font = New-Object Drawing.Font('Segoe UI', 8.5); $lk.SetBounds(16, 176, 150, 20)
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = (T 'c.cred_botao'); $ok.SetBounds(228, 168, 84, 32); $ok.DialogResult = 'OK'
-    $ca = New-Object System.Windows.Forms.Button; $ca.Text = (T 'g.cancelar'); $ca.SetBounds(320, 168, 84, 32); $ca.DialogResult = 'Cancel'
-    $f.Controls.AddRange(@($l, $la, $lu, $tu, $ls, $ts, $lem, $lk, $ok, $ca))
+    $l.SetBounds(16, 62, 388, 50)
+    $la = New-Object System.Windows.Forms.Label; $la.ForeColor = [SmdTheme]::Err; $la.Text = $Aviso; $la.SetBounds(16, 112, 388, 22)
+    $lu = New-Object System.Windows.Forms.Label; $lu.Text = (T 'c.cred_usuario'); $lu.SetBounds(16, 136, 388, 22); $lu.Visible = $false
+    $tu = New-CampoTexto 16 160 388 26; $tu.Text = 'acesso'; $tu.Visible = $false
+    $ls = New-Object System.Windows.Forms.Label; $ls.Text = (T 'c.cred_senha'); $ls.SetBounds(16, 136, 388, 22)
+    $ts = New-CampoTexto 16 160 388 26 -Senha
+    $lem = New-CaixaTema (T 'c.cred_lembrar') 16 196 388 26; $lem.Checked = $true
+    $lk = New-Object System.Windows.Forms.LinkLabel; $lk.Text = (T 'c.cred_outro_usuario'); $lk.Font = New-Object Drawing.Font('Segoe UI', 9); $lk.SetBounds(16, 246, 160, 22)
+    $ok = New-BotaoPrimario (T 'c.cred_botao') 214 238 94 36; $ok.DialogResult = 'OK'
+    $ca = New-BotaoSecundario (T 'g.cancelar') 316 238 88 36; $ca.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($cab, $l, $la, $lu, $tu, $ls, $ts, $lem, $lk, $ok, $ca))
     $f.AcceptButton = $ok; $f.CancelButton = $ca
+    Set-TemaControles $f
     $lk.Add_LinkClicked({
         $lu.Visible = $true; $tu.Visible = $true
-        $lu.Top = 90; $tu.Top = 87; $ls.Top = 124; $ts.Top = 121; $lem.Top = 152; $lk.Visible = $false
-        $f.ClientSize = New-Object Drawing.Size(420, 220); $ok.Top = 180; $ca.Top = 180
+        $s = Get-EscalaTema $f
+        $ls.Top = [int](190 * $s); $ts.Top = [int](214 * $s); $lem.Top = [int](250 * $s); $lk.Visible = $false
+        $ok.Top = [int](292 * $s); $ca.Top = [int](292 * $s)
+        $f.ClientSize = New-Object Drawing.Size($f.ClientSize.Width, [int](340 * $s))
         $tu.Focus() | Out-Null
     }.GetNewClosure())
     $f.Add_Shown({ $ts.Focus() | Out-Null }.GetNewClosure())
@@ -957,20 +959,20 @@ function Select-PedidoCelular {
 function Show-EscolhaCelular {
     # Mostra a lista de pedidos (nome + endereco). Retorna o pedido escolhido ou $null.
     param($Candidatos)
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 'c.pc_escolha_titulo')
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(420, 250); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
-    $l = New-Object System.Windows.Forms.Label; $l.Text = (T 'c.pc_escolha_intro'); $l.SetBounds(16, 12, 388, 44)
-    $lb = New-Object System.Windows.Forms.ListBox; $lb.SetBounds(16, 60, 388, 130)
+    $f = New-FormTema -Titulo (T 'c.pc_escolha_titulo') -Largura 420 -Altura 270
+    $f.TopMost = $true
+    $cab = New-CabecalhoTema -Subtitulo (T 'c.pc_escolha_titulo') -Largura 420 -Altura 52 -TamanhoNome 15
+    $l = New-Object System.Windows.Forms.Label; $l.Text = (T 'c.pc_escolha_intro'); $l.SetBounds(16, 64, 388, 48)
+    $lb = New-ListaTema 16 114 388 112
     foreach ($c in $Candidatos) {
         $nome = if ($c.name) { [string]$c.name } else { T 'c.pc_celular_padrao' }
         [void]$lb.Items.Add((T 'c.pc_escolha_item' $nome (ConvertTo-IpSimples ([string]$c.address))))
     }
     $lb.SelectedIndex = 0
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = (T 'c.pc_btn_parear'); $ok.SetBounds(228, 202, 84, 32); $ok.DialogResult = 'OK'
-    $ca = New-Object System.Windows.Forms.Button; $ca.Text = (T 'g.cancelar'); $ca.SetBounds(320, 202, 84, 32); $ca.DialogResult = 'Cancel'
-    $f.Controls.AddRange(@($l, $lb, $ok, $ca)); $f.AcceptButton = $ok; $f.CancelButton = $ca
+    $ok = New-BotaoPrimario (T 'c.pc_btn_parear') 222 228 94 36; $ok.DialogResult = 'OK'
+    $ca = New-BotaoSecundario (T 'g.cancelar') 324 228 80 36; $ca.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($cab, $l, $lb, $ok, $ca)); $f.AcceptButton = $ok; $f.CancelButton = $ca
+    Set-TemaControles $f
     $d = $f.ShowDialog()
     $idx = $lb.SelectedIndex
     $f.Dispose()
@@ -1082,7 +1084,7 @@ function Update-IpParear {
 
 function Set-StatusParear {
     param([string]$Texto, [string]$Tipo = 'info')
-    $cor = switch ($Tipo) { 'erro' { [Drawing.Color]::FromArgb(190, 30, 45) } 'ok' { [Drawing.Color]::FromArgb(20, 130, 60) } default { [Drawing.Color]::FromArgb(60, 60, 60) } }
+    $cor = switch ($Tipo) { 'erro' { [SmdTheme]::Err } 'ok' { [SmdTheme]::Ok } default { [SmdTheme]::Text } }
     $Script:UP.Status.ForeColor = $cor; $Script:UP.Status.Text = $Texto
     [System.Windows.Forms.Application]::DoEvents()
 }
@@ -1109,37 +1111,33 @@ function New-JanelaParearCelular {
     param($Ts)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
-    $azul = [Drawing.Color]::FromArgb(31, 111, 235)
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 'c.pc_titulo')
-    $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(520, 560); $f.Font = New-Object Drawing.Font('Segoe UI', 10)
-    $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $f = New-FormTema -Titulo (T 'c.pc_titulo') -Largura 520 -Altura 580 -Posicao 'CenterParent'
+    $cab = New-CabecalhoTema -Subtitulo (T 'c.pc_titulo') -Largura 520 -Altura 60 -TamanhoNome 16
 
-    $passos = New-Object System.Windows.Forms.Label; $passos.Text = (T 'c.pc_passos'); $passos.SetBounds(24, 14, 472, 122)
-    $lp = New-Object System.Windows.Forms.Label; $lp.Text = (T 'c.pc_lbl_pc'); $lp.SetBounds(24, 142, 472, 22)
-    $cb = New-Object System.Windows.Forms.ComboBox; $cb.DropDownStyle = 'DropDownList'; $cb.SetBounds(24, 166, 472, 28)
+    $passos = New-Object System.Windows.Forms.Label; $passos.Text = (T 'c.pc_passos'); $passos.SetBounds(24, 72, 472, 100)
+    $lp = New-Object System.Windows.Forms.Label; $lp.Text = (T 'c.pc_lbl_pc'); $lp.SetBounds(24, 178, 472, 22)
+    $cb = New-ComboTema 24 202 472
 
-    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'c.pc_grp_ip'); $gb.SetBounds(24, 206, 472, 176)
+    $gb = New-CartaoTema (T 'c.pc_grp_ip') 24 244 472 176
     $lip = New-Object System.Windows.Forms.Label; $lip.SetBounds(14, 34, 280, 44)
-    $lip.Font = New-Object Drawing.Font('Segoe UI Semibold', 20); $lip.ForeColor = $azul
-    $btCop = New-Object System.Windows.Forms.Button; $btCop.Text = (T 'g.copiar'); $btCop.SetBounds(14, 90, 130, 30); $btCop.FlatStyle = 'System'
-    $dicaIp = New-Object System.Windows.Forms.Label; $dicaIp.Text = (T 'c.pc_dica_ip'); $dicaIp.ForeColor = [Drawing.Color]::Gray
-    $dicaIp.Font = New-Object Drawing.Font('Segoe UI', 8.5); $dicaIp.SetBounds(14, 128, 280, 40)
-    $qr = New-Object System.Windows.Forms.PictureBox; $qr.SetBounds(306, 18, 154, 154); $qr.SizeMode = 'CenterImage'; $qr.BackColor = [Drawing.Color]::White
+    $lip.Font = New-Object Drawing.Font('Segoe UI Semibold', 20); $lip.ForeColor = [SmdTheme]::Sun1
+    $btCop = New-BotaoSecundario (T 'g.copiar') 14 90 130 32
+    $dicaIp = New-Object System.Windows.Forms.Label; $dicaIp.Text = (T 'c.pc_dica_ip'); $dicaIp.ForeColor = [SmdTheme]::Text2
+    $dicaIp.Font = New-Object Drawing.Font('Segoe UI', 8.5); $dicaIp.SetBounds(14, 130, 282, 40)
+    $qr = New-Object System.Windows.Forms.PictureBox; $qr.SetBounds(304, 20, 156, 156); $qr.SizeMode = 'CenterImage'; $qr.BackColor = [Drawing.Color]::White
     $gb.Controls.AddRange(@($lip, $btCop, $dicaIp, $qr))
 
-    $lpin = New-Object System.Windows.Forms.Label; $lpin.Text = (T 'c.pc_lbl_pin'); $lpin.SetBounds(24, 396, 472, 22)
-    $tp = New-Object System.Windows.Forms.TextBox; $tp.SetBounds(24, 422, 130, 40); $tp.MaxLength = 4
+    $lpin = New-Object System.Windows.Forms.Label; $lpin.Text = (T 'c.pc_lbl_pin'); $lpin.SetBounds(24, 434, 472, 22)
+    $tp = New-CampoTexto 24 460 130 40; $tp.MaxLength = 4
     $tp.Font = New-Object Drawing.Font('Segoe UI Semibold', 18); $tp.TextAlign = 'Center'
-    $btPar = New-Object System.Windows.Forms.Button; $btPar.Text = (T 'c.pc_btn_parear'); $btPar.SetBounds(168, 420, 328, 44)
-    $btPar.FlatStyle = 'Flat'; $btPar.BackColor = $azul; $btPar.ForeColor = 'White'; $btPar.FlatAppearance.BorderSize = 0
-    $btPar.Font = New-Object Drawing.Font('Segoe UI Semibold', 12); $btPar.Cursor = 'Hand'
-    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 474, 472, 40); $st.ForeColor = [Drawing.Color]::FromArgb(60, 60, 60)
-    $btFechar = New-Object System.Windows.Forms.Button; $btFechar.Text = (T 'g.fechar'); $btFechar.SetBounds(396, 518, 100, 32); $btFechar.FlatStyle = 'System'
+    $btPar = New-BotaoPrimario (T 'c.pc_btn_parear') 168 458 328 46 12
+    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 512, 372, 56); $st.ForeColor = [SmdTheme]::Text
+    $btFechar = New-BotaoSecundario (T 'g.fechar') 404 530 92 34
     $btFechar.DialogResult = 'Cancel'
-    $f.Controls.AddRange(@($passos, $lp, $cb, $gb, $lpin, $tp, $btPar, $st, $btFechar))
+    $f.Controls.AddRange(@($cab, $passos, $lp, $cb, $gb, $lpin, $tp, $btPar, $st, $btFechar))
     $f.AcceptButton = $btPar; $f.CancelButton = $btFechar
+    Set-TemaControles $f
 
     $Script:ParPcs = @(Get-PcsParaCelular -Ts $Ts)
     foreach ($p in $Script:ParPcs) { [void]$cb.Items.Add($p.Texto) }
@@ -1172,60 +1170,43 @@ function Show-ParearCelular {
 function New-JanelaConectar {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
-    if (-not ('AcessoRemotoDpi' -as [type])) {
-        Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class AcessoRemotoDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'
-    }
-    try { [void][AcessoRemotoDpi]::SetProcessDPIAware() } catch { }
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
-    $azul = [Drawing.Color]::FromArgb(31, 111, 235)
-    $fonte = New-Object Drawing.Font('Segoe UI', 10)
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 'c.janela_titulo')
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(520, 586); $f.Font = $fonte
-    $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
+    $f = New-FormTema -Titulo (T 'c.janela_titulo') -Largura 520 -Altura 602 -Borda 'FixedSingle'
+    $topo = New-CabecalhoTema -Subtitulo (T 'c.subtitulo') -Direita ('v' + $Script:Versao) -Largura 520 -Altura 76
 
-    $topo = New-Object System.Windows.Forms.Panel; $topo.Dock = 'Top'; $topo.Height = 74; $topo.BackColor = $azul
-    $t1 = New-Object System.Windows.Forms.Label; $t1.Text = (T 'c.janela_titulo'); $t1.ForeColor = 'White'
-    $t1.Font = New-Object Drawing.Font('Segoe UI Semibold', 17); $t1.SetBounds(20, 10, 480, 34)
-    $t2 = New-Object System.Windows.Forms.Label; $t2.Text = (T 'c.subtitulo'); $t2.ForeColor = [Drawing.Color]::FromArgb(220, 232, 255)
-    $t2.SetBounds(22, 44, 480, 22)
-    $topo.Controls.AddRange(@($t1, $t2))
-
-    $lh = New-Object System.Windows.Forms.Label; $lh.Text = (T 'c.lbl_destino'); $lh.SetBounds(24, 92, 300, 22)
-    $cbHost = New-Object System.Windows.Forms.ComboBox; $cbHost.DropDownStyle = 'DropDown'; $cbHost.SetBounds(24, 116, 380, 28)
-    $btAtu = New-Object System.Windows.Forms.Button; $btAtu.Text = (T 'c.btn_atualizar'); $btAtu.SetBounds(414, 114, 82, 30); $btAtu.FlatStyle = 'System'
+    $lh = New-Object System.Windows.Forms.Label; $lh.Text = (T 'c.lbl_destino'); $lh.SetBounds(24, 94, 300, 22)
+    $cbHost = New-ComboTema 24 118 380 'DropDown'
+    $btAtu = New-BotaoSecundario (T 'c.btn_atualizar') 414 117 82 30
     $dica = New-Object System.Windows.Forms.Label; $dica.ForeColor = [Drawing.Color]::Gray
-    $dica.Text = (T 'c.dica'); $dica.SetBounds(24, 148, 480, 22)
+    $dica.Text = (T 'c.dica'); $dica.SetBounds(24, 152, 480, 36)
 
-    $lr = New-Object System.Windows.Forms.Label; $lr.Text = (T 'c.lbl_res'); $lr.SetBounds(24, 186, 220, 22)
-    $cbRes = New-Object System.Windows.Forms.ComboBox; $cbRes.DropDownStyle = 'DropDownList'; $cbRes.SetBounds(24, 210, 232, 28)
+    $lr = New-Object System.Windows.Forms.Label; $lr.Text = (T 'c.lbl_res'); $lr.SetBounds(24, 196, 220, 22)
+    $cbRes = New-ComboTema 24 220 232
     [void]$cbRes.Items.AddRange($Script:OpcoesRes)
-    $lf = New-Object System.Windows.Forms.Label; $lf.Text = (T 'c.lbl_fps'); $lf.SetBounds(276, 186, 220, 22)
-    $cbFps = New-Object System.Windows.Forms.ComboBox; $cbFps.DropDownStyle = 'DropDownList'; $cbFps.SetBounds(276, 210, 220, 28)
+    $lf = New-Object System.Windows.Forms.Label; $lf.Text = (T 'c.lbl_fps'); $lf.SetBounds(276, 196, 220, 22)
+    $cbFps = New-ComboTema 276 220 220
     [void]$cbFps.Items.AddRange($Script:OpcoesFps)
 
-    $btCon = New-Object System.Windows.Forms.Button; $btCon.Text = (T 'c.btn_conectar'); $btCon.SetBounds(24, 262, 472, 48)
-    $btCon.FlatStyle = 'Flat'; $btCon.BackColor = $azul; $btCon.ForeColor = 'White'; $btCon.FlatAppearance.BorderSize = 0
-    $btCon.Font = New-Object Drawing.Font('Segoe UI Semibold', 12); $btCon.Cursor = 'Hand'
+    $btCon = New-BotaoPrimario (T 'c.btn_conectar') 24 270 472 50 13
 
-    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 322, 472, 84); $st.ForeColor = [Drawing.Color]::FromArgb(60, 60, 60)
+    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 332, 472, 84); $st.ForeColor = [SmdTheme]::Text
 
     # bloco "Este PC"
-    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'c.grp_este_pc'); $gb.SetBounds(24, 414, 472, 128)
-    $lEste = New-Object System.Windows.Forms.Label; $lEste.SetBounds(14, 24, 444, 24); $lEste.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
-    $btCop = New-Object System.Windows.Forms.Button; $btCop.Text = (T 'g.copiar'); $btCop.SetBounds(14, 52, 130, 28); $btCop.FlatStyle = 'System'; $btCop.Enabled = $false
-    $btSen = New-Object System.Windows.Forms.Button; $btSen.Text = (T 'c.btn_trocar_senha'); $btSen.SetBounds(152, 52, 230, 28); $btSen.FlatStyle = 'System'
-    $btCel = New-Object System.Windows.Forms.Button; $btCel.Text = (T 'c.btn_parear_celular'); $btCel.SetBounds(14, 88, 444, 28); $btCel.FlatStyle = 'System'
+    $gb = New-CartaoTema (T 'c.grp_este_pc') 24 424 472 140
+    $lEste = New-Object System.Windows.Forms.Label; $lEste.SetBounds(14, 32, 444, 24); $lEste.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
+    $btCop = New-BotaoSecundario (T 'g.copiar') 14 62 130 30; $btCop.Enabled = $false
+    $btSen = New-BotaoSecundario (T 'c.btn_trocar_senha') 152 62 306 30
+    $btCel = New-BotaoSecundario (T 'c.btn_parear_celular') 14 98 444 30
     $gb.Controls.AddRange(@($lEste, $btCop, $btSen, $btCel))
 
-    $lkAtu = New-Object System.Windows.Forms.LinkLabel; $lkAtu.SetBounds(24, 552, 472, 22); $lkAtu.Visible = $false
+    $lkAtu = New-Object System.Windows.Forms.LinkLabel; $lkAtu.SetBounds(24, 572, 472, 22); $lkAtu.Visible = $false
 
     $f.Controls.AddRange(@($topo, $lh, $cbHost, $btAtu, $dica, $lr, $cbRes, $lf, $cbFps, $btCon, $st, $gb, $lkAtu))
     $f.AcceptButton = $btCon
+    Set-TemaControles $f
 
-    $Script:UI = @{ Form = $f; Host = $cbHost; Res = $cbRes; Fps = $cbFps; Conectar = $btCon; Atualizar = $btAtu; Status = $st; Azul = $azul
+    $Script:UI = @{ Form = $f; Host = $cbHost; Res = $cbRes; Fps = $cbFps; Conectar = $btCon; Atualizar = $btAtu; Status = $st
                     EstePc = $lEste; Copiar = $btCop; TrocarSenha = $btSen; ParearCelular = $btCel; LinkAtualizacao = $lkAtu }
 
     if (-not $Script:ModoDemo) {
@@ -1241,6 +1222,7 @@ function New-JanelaConectar {
     $btSen.Add_Click({ Invoke-TrocarSenha })
     $btCel.Add_Click({ try { Show-ParearCelular } catch { Set-StatusUI ((T 'c.erro_inesperado') + ' ' + $_.Exception.Message) 'erro' } })
     $lkAtu.Add_LinkClicked({ try { Start-Process ([string]$Script:UI.LinkAtualizacao.Tag) } catch { } })
+    $f.Add_Shown({ try { $Script:UI.Host.SelectionStart = $Script:UI.Host.Text.Length; $Script:UI.Host.SelectionLength = 0 } catch { } })
     if (-not $Script:ModoDemo) {
         $f.Add_Shown({ try { Update-Peers } catch { }; try { Start-VerificarAtualizacao } catch { } })
     }
@@ -1249,7 +1231,7 @@ function New-JanelaConectar {
 
 function Set-StatusUI {
     param([string]$Texto, [string]$Tipo = 'info')
-    $cor = switch ($Tipo) { 'erro' { [Drawing.Color]::FromArgb(190, 30, 45) } 'ok' { [Drawing.Color]::FromArgb(20, 130, 60) } default { [Drawing.Color]::FromArgb(60, 60, 60) } }
+    $cor = switch ($Tipo) { 'erro' { [SmdTheme]::Err } 'ok' { [SmdTheme]::Ok } default { [SmdTheme]::Text } }
     $Script:UI.Status.ForeColor = $cor
     $Script:UI.Status.Text = $Texto
     [System.Windows.Forms.Application]::DoEvents()
@@ -1319,7 +1301,7 @@ function Start-VerificarAtualizacao {
         param($u)
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            Invoke-RestMethod -Uri $u -Headers @{ 'User-Agent' = 'AcessoRemoto' } -TimeoutSec 5
+            Invoke-RestMethod -Uri $u -Headers @{ 'User-Agent' = 'SunMoonDesk' } -TimeoutSec 5
         } catch { $null }
     }).AddArgument($url)
     $Script:Atu = @{ Ps = $ps; Async = $ps.BeginInvoke(); Inicio = Get-Date }
@@ -1416,7 +1398,7 @@ function Invoke-Demo {
     }
     $f = New-JanelaConectar
     Show-EstadoTailscale -Ts $ts -TextoAtual ($ts.Peers[0].Texto)
-    Show-AvisoAtualizacao ([pscustomobject]@{ Versao = '1.3.0'; Url = 'https://github.com/otosco/AcessoRemoto/releases/latest' })
+    Show-AvisoAtualizacao ([pscustomobject]@{ Versao = '1.5.0'; Url = 'https://github.com/otosco/SunMoonDesk/releases/latest' })
     if ($Png) { Save-FormPng -Form $f -Caminho $Png; Get-TextosForm $f | ForEach-Object { Write-Output ("TXT: " + $_) }; $f.Dispose(); Write-Output "OK: $Png" }
     else { [void]$f.ShowDialog() }
 }

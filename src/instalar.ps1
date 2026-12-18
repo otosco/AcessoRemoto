@@ -1,6 +1,6 @@
 ﻿#requires -Version 5.1
 <#
-  Acesso Remoto - instalador (host + cliente): Sunshine + Moonlight + Tailscale.
+  SunMoonDesk - instalador (host + cliente): Sunshine + Moonlight + Tailscale.
   Idempotente: pode ser executado quantas vezes quiser.
   Abre uma janela (WinForms) com as etapas; use -SemJanela para o modo console.
   Parametros:
@@ -9,7 +9,7 @@
     -SenhaAcesso <senha> define a "senha de acesso" (usuario fixo "acesso") sem perguntar (uso nao interativo)
     -SemJanela           modo console (sem janela)
     -SoSenha             so troca a senha de acesso (abre a janela de senha e aplica); usado pelo Conectar
-    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem ACESSOREMOTO_LANG)
+    -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem SUNMOONDESK_LANG; ACESSOREMOTO_LANG segue valendo)
     -Demo <tela>         monta uma janela com dados ficticios (opcoes|progresso|final|senha); nao instala nada
     -Captura <arquivo>   com -Demo: grava a janela num PNG e sai
     -SomenteFuncoes      so carrega as funcoes (usado nos testes)
@@ -58,10 +58,10 @@ $Script:PularLogin = $false
 $Script:Cancelou = $false
 $Script:Escolheu = $false
 
-$Script:Azul = [Drawing.Color]::FromArgb(31, 111, 235)
-$Script:Vermelho = [Drawing.Color]::FromArgb(190, 30, 45)
-$Script:Verde = [Drawing.Color]::FromArgb(20, 130, 60)
-$Script:Ambar = [Drawing.Color]::FromArgb(180, 110, 0)
+$Script:Azul = [SmdTheme]::Sun1            # destaque (etapa em andamento)
+$Script:Vermelho = [SmdTheme]::Err
+$Script:Verde = [SmdTheme]::Ok
+$Script:Ambar = [SmdTheme]::Warn
 
 # ---------------------------------------------------------------- log / mensagens
 function Escrever-Log {
@@ -235,11 +235,11 @@ function Set-RegistroDesinstalacao {
     if (-not (Test-Path $Caminho)) { New-Item -Path $Caminho -Force | Out-Null }
     $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
     $cmd = '"{0}" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{1}"' -f $ps, (Join-Path $Pasta 'desinstalar.ps1')
-    if (-not $Icone) { $Icone = "$env:SystemRoot\System32\imageres.dll,109" }
+    if (-not $Icone) { $Icone = Join-Path $Pasta 'sunmoondesk.ico' }
     $str = @{
-        DisplayName = 'Acesso Remoto'; DisplayVersion = $Versao; Publisher = 'AcessoRemoto'
+        DisplayName = 'SunMoonDesk'; DisplayVersion = $Versao; Publisher = 'SunMoonDesk'; Comments = (T 'g.descricao')
         InstallLocation = $Pasta; DisplayIcon = $Icone; UninstallString = $cmd
-        URLInfoAbout = 'https://github.com/otosco/AcessoRemoto'; InstallDate = (Get-Date -Format 'yyyyMMdd')
+        URLInfoAbout = 'https://github.com/otosco/SunMoonDesk'; InstallDate = (Get-Date -Format 'yyyyMMdd')
     }
     foreach ($k in $str.Keys) { Set-ItemProperty -Path $Caminho -Name $k -Value $str[$k] -Type String }
     Set-ItemProperty -Path $Caminho -Name 'NoModify' -Value 1 -Type DWord
@@ -418,22 +418,22 @@ function Get-LinhasLogSunshine {
 function New-FormSenha {
     param([bool]$TemCredenciais = $false)
     [System.Windows.Forms.Application]::EnableVisualStyles()
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 's.titulo')
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.TopMost = $true; $f.ClientSize = New-Object Drawing.Size(440, 270); $f.Font = New-Object Drawing.Font('Segoe UI', 10)
+    $f = New-FormTema -Titulo (T 's.titulo') -Largura 440 -Altura 348
+    $f.TopMost = $true
+    $cab = New-CabecalhoTema -Subtitulo (((T 's.titulo') -split ' — ')[-1]) -Largura 440 -Altura 52 -TamanhoNome 15
     $l = New-Object System.Windows.Forms.Label
     $txt = (T 's.intro')
     if ($TemCredenciais) { $txt += "`n" + (T 's.ja_existe') }
-    $l.Text = $txt; $l.SetBounds(16, 12, 408, 74)
-    $l1 = New-Object System.Windows.Forms.Label; $l1.Text = (T 's.senha'); $l1.SetBounds(16, 96, 150, 22)
-    $t1 = New-Object System.Windows.Forms.TextBox; $t1.UseSystemPasswordChar = $true; $t1.SetBounds(170, 93, 254, 26)
-    $l2 = New-Object System.Windows.Forms.Label; $l2.Text = (T 's.repita'); $l2.SetBounds(16, 130, 150, 22)
-    $t2 = New-Object System.Windows.Forms.TextBox; $t2.UseSystemPasswordChar = $true; $t2.SetBounds(170, 127, 254, 26)
-    $erro = New-Object System.Windows.Forms.Label; $erro.ForeColor = $Script:Vermelho; $erro.SetBounds(16, 164, 408, 44)
-    $ok = New-Object System.Windows.Forms.Button; $ok.Text = (T 's.salvar'); $ok.SetBounds(232, 220, 90, 34)
-    $ca = New-Object System.Windows.Forms.Button; $ca.Text = (T 'g.cancelar'); $ca.SetBounds(334, 220, 90, 34); $ca.DialogResult = 'Cancel'
-    $f.Controls.AddRange(@($l, $l1, $t1, $l2, $t2, $erro, $ok, $ca)); $f.AcceptButton = $ok; $f.CancelButton = $ca
+    $l.Text = $txt; $l.SetBounds(16, 62, 408, 78)
+    $l1 = New-Object System.Windows.Forms.Label; $l1.Text = (T 's.senha'); $l1.SetBounds(16, 144, 408, 22)
+    $t1 = New-CampoTexto 16 168 408 26 -Senha
+    $l2 = New-Object System.Windows.Forms.Label; $l2.Text = (T 's.repita'); $l2.SetBounds(16, 200, 408, 22)
+    $t2 = New-CampoTexto 16 224 408 26 -Senha
+    $erro = New-Object System.Windows.Forms.Label; $erro.ForeColor = [SmdTheme]::Err; $erro.SetBounds(16, 256, 408, 40)
+    $ok = New-BotaoPrimario (T 's.salvar') 222 300 100 36
+    $ca = New-BotaoSecundario (T 'g.cancelar') 332 300 92 36; $ca.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($cab, $l, $l1, $t1, $l2, $t2, $erro, $ok, $ca)); $f.AcceptButton = $ok; $f.CancelButton = $ca
+    Set-TemaControles $f
     return @{ Form = $f; T1 = $t1; T2 = $t2; Erro = $erro; Ok = $ok }
 }
 
@@ -603,33 +603,21 @@ function Test-WingetInstalado {
 # ------------------------------------------------------------------ janela do instalador
 function New-JanelaInstalador {
     [System.Windows.Forms.Application]::EnableVisualStyles()
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 'i.janela_titulo')
-    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(620, 430); $f.Font = New-Object Drawing.Font('Segoe UI', 10)
-    $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
-
-    $topo = New-Object System.Windows.Forms.Panel; $topo.SetBounds(0, 0, 620, 70); $topo.BackColor = $Script:Azul
-    $t1 = New-Object System.Windows.Forms.Label; $t1.Text = (T 'i.banner_titulo'); $t1.ForeColor = 'White'
-    $t1.Font = New-Object Drawing.Font('Segoe UI Semibold', 17); $t1.SetBounds(20, 8, 580, 34)
-    $t2 = New-Object System.Windows.Forms.Label; $t2.Text = ((T 'i.banner_sub') + '   v' + $Script:Versao); $t2.ForeColor = [Drawing.Color]::FromArgb(220, 232, 255)
-    $t2.SetBounds(22, 42, 580, 22)
-    $topo.Controls.AddRange(@($t1, $t2))
-    $f.Controls.Add($topo)
+    $f = New-FormTema -Titulo (T 'i.janela_titulo') -Largura 620 -Altura 430 -Borda 'FixedSingle'
+    $f.Controls.Add((New-CabecalhoTema -Subtitulo (T 'i.banner_sub') -Direita ('v' + $Script:Versao) -Largura 620 -Altura 70))
 
     $novoPainel = { $p = New-Object System.Windows.Forms.Panel; $p.SetBounds(0, 70, 620, 360); $p.Visible = $false; $p }
 
     # --- opcoes
     $pOp = & $novoPainel
-    $lIntro = New-Object System.Windows.Forms.Label; $lIntro.Text = (T 'i.op_intro'); $lIntro.SetBounds(24, 18, 572, 76)
-    $lNeed = New-Object System.Windows.Forms.Label; $lNeed.Text = (T 'i.op_precisa'); $lNeed.SetBounds(24, 98, 572, 70)
-    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'i.op_avancado'); $gb.SetBounds(24, 176, 572, 118)
-    $chk = New-Object System.Windows.Forms.CheckBox; $chk.Text = (T 'i.op_vdd'); $chk.Checked = $false; $chk.SetBounds(14, 26, 546, 44)
-    $lAv = New-Object System.Windows.Forms.Label; $lAv.Text = (T 'i.op_vdd_aviso'); $lAv.ForeColor = $Script:Ambar; $lAv.Font = New-Object Drawing.Font('Segoe UI', 9); $lAv.SetBounds(32, 72, 530, 40)
+    $lIntro = New-Object System.Windows.Forms.Label; $lIntro.Text = (T 'i.op_intro'); $lIntro.SetBounds(24, 18, 572, 80)
+    $lNeed = New-Object System.Windows.Forms.Label; $lNeed.Text = (T 'i.op_precisa'); $lNeed.SetBounds(24, 100, 572, 66)
+    $gb = New-CartaoTema (T 'i.op_avancado') 24 172 572 126
+    $chk = New-CaixaTema (T 'i.op_vdd') 14 34 544 44; $chk.Checked = $false
+    $lAv = New-Object System.Windows.Forms.Label; $lAv.Text = (T 'i.op_vdd_aviso'); $lAv.ForeColor = [SmdTheme]::Warn; $lAv.Font = New-Object Drawing.Font('Segoe UI', 9); $lAv.SetBounds(36, 80, 522, 40)
     $gb.Controls.AddRange(@($chk, $lAv))
-    $btInst = New-Object System.Windows.Forms.Button; $btInst.Text = (T 'i.op_instalar'); $btInst.SetBounds(380, 308, 120, 36)
-    $btInst.FlatStyle = 'Flat'; $btInst.BackColor = $Script:Azul; $btInst.ForeColor = 'White'; $btInst.FlatAppearance.BorderSize = 0
-    $btCan = New-Object System.Windows.Forms.Button; $btCan.Text = (T 'g.cancelar'); $btCan.SetBounds(508, 308, 88, 36)
+    $btInst = New-BotaoPrimario (T 'i.op_instalar') 372 310 128 40 11
+    $btCan = New-BotaoSecundario (T 'g.cancelar') 508 310 88 40
     $pOp.Controls.AddRange(@($lIntro, $lNeed, $gb, $btInst, $btCan))
 
     # --- progresso
@@ -638,36 +626,36 @@ function New-JanelaInstalador {
     $nomes = @((T 'i.etapa1'), (T 'i.etapa2'), (T 'i.etapa3'), (T 'i.etapa4'), (T 'i.etapa5'), (T 'i.etapa6'), (T 'i.etapa7'), (T 'i.etapa8'))
     $icones = @(); $rotulos = @()
     for ($i = 0; $i -lt 8; $i++) {
-        $li = New-Object System.Windows.Forms.Label; $li.Font = $fonteSim; $li.Text = [string][char]0x00B7; $li.ForeColor = [Drawing.Color]::Gray
+        $li = New-Object System.Windows.Forms.Label; $li.Font = $fonteSim; $li.Text = [string][char]0x00B7; $li.ForeColor = [SmdTheme]::Lilac
         $li.SetBounds(24, 8 + $i * 27, 30, 25); $li.TextAlign = 'MiddleCenter'
-        $lt = New-Object System.Windows.Forms.Label; $lt.Text = $nomes[$i]; $lt.ForeColor = [Drawing.Color]::Gray
+        $lt = New-Object System.Windows.Forms.Label; $lt.Text = $nomes[$i]; $lt.ForeColor = [SmdTheme]::Lilac
         $lt.SetBounds(60, 8 + $i * 27, 536, 25); $lt.TextAlign = 'MiddleLeft'
         $pPr.Controls.AddRange(@($li, $lt)); $icones += $li; $rotulos += $lt
     }
-    $barra = New-Object System.Windows.Forms.ProgressBar; $barra.SetBounds(24, 230, 572, 18); $barra.Minimum = 0; $barra.Maximum = 100
-    $stat = New-Object System.Windows.Forms.Label; $stat.SetBounds(24, 256, 572, 40); $stat.ForeColor = [Drawing.Color]::FromArgb(40, 40, 40)
+    $barra = New-BarraTema 24 228 572 20; $barra.Minimum = 0; $barra.Maximum = 100
+    $stat = New-Object System.Windows.Forms.Label; $stat.SetBounds(24, 256, 572, 40); $stat.ForeColor = [SmdTheme]::Text
     $link = New-Object System.Windows.Forms.LinkLabel; $link.SetBounds(24, 298, 440, 24); $link.Visible = $false
-    $btPular = New-Object System.Windows.Forms.Button; $btPular.Text = (T 'i.pular_login'); $btPular.SetBounds(476, 294, 120, 30); $btPular.Visible = $false
+    $btPular = New-BotaoSecundario (T 'i.pular_login') 476 292 120 32; $btPular.Visible = $false
     $lDet = New-Object System.Windows.Forms.LinkLabel; $lDet.Text = ((T 'i.det_mostrar') + ' ' + [char]0x25BE); $lDet.SetBounds(24, 330, 300, 22)
-    $det = New-Object System.Windows.Forms.TextBox; $det.Multiline = $true; $det.ReadOnly = $true; $det.ScrollBars = 'Vertical'
-    $det.SetBounds(24, 356, 572, 150); $det.Visible = $false; $det.BackColor = 'White'; $det.Font = New-Object Drawing.Font('Consolas', 9)
+    $det = New-CampoTexto 24 356 572 150; $det.Multiline = $true; $det.ReadOnly = $true; $det.ScrollBars = 'Vertical'
+    $det.Visible = $false; $det.Font = New-Object Drawing.Font('Consolas', 9)
     $pPr.Controls.AddRange(@($barra, $stat, $link, $btPular, $lDet, $det))
 
     # --- final
     $pFi = & $novoPainel
     $fTit = New-Object System.Windows.Forms.Label; $fTit.SetBounds(24, 14, 572, 34); $fTit.Font = New-Object Drawing.Font('Segoe UI Semibold', 15)
     $fLab = New-Object System.Windows.Forms.Label; $fLab.Text = (T 'i.fim_este_pc'); $fLab.SetBounds(24, 58, 572, 22); $fLab.ForeColor = [Drawing.Color]::Gray
-    $fNome = New-Object System.Windows.Forms.Label; $fNome.SetBounds(24, 82, 420, 34); $fNome.Font = New-Object Drawing.Font('Segoe UI Semibold', 13); $fNome.TextAlign = 'MiddleLeft'
-    $btCop = New-Object System.Windows.Forms.Button; $btCop.Text = (T 'g.copiar'); $btCop.SetBounds(456, 82, 140, 34)
+    $fNome = New-Object System.Windows.Forms.Label; $fNome.SetBounds(24, 82, 420, 34); $fNome.Font = New-Object Drawing.Font('Segoe UI Semibold', 13); $fNome.TextAlign = 'MiddleLeft'; $fNome.ForeColor = [SmdTheme]::Moon
+    $btCop = New-BotaoSecundario (T 'g.copiar') 456 82 140 34
     $fIns = New-Object System.Windows.Forms.Label; $fIns.SetBounds(24, 128, 572, 76)
     $fPro = New-Object System.Windows.Forms.Label; $fPro.SetBounds(24, 206, 572, 96); $fPro.Font = New-Object Drawing.Font('Segoe UI', 9)
-    $btCon = New-Object System.Windows.Forms.Button; $btCon.Text = (T 'i.fim_abrir_conectar'); $btCon.SetBounds(24, 312, 230, 36)
-    $btCon.FlatStyle = 'Flat'; $btCon.BackColor = $Script:Azul; $btCon.ForeColor = 'White'; $btCon.FlatAppearance.BorderSize = 0
-    $lLog = New-Object System.Windows.Forms.LinkLabel; $lLog.Text = (T 'i.fim_abrir_log'); $lLog.SetBounds(270, 320, 190, 22)
-    $btFim = New-Object System.Windows.Forms.Button; $btFim.Text = (T 'g.fechar'); $btFim.SetBounds(480, 312, 116, 36)
+    $btCon = New-BotaoPrimario (T 'i.fim_abrir_conectar') 24 312 230 38 11
+    $lLog = New-Object System.Windows.Forms.LinkLabel; $lLog.Text = (T 'i.fim_abrir_log'); $lLog.SetBounds(270, 320, 200, 22)
+    $btFim = New-BotaoSecundario (T 'g.fechar') 480 312 116 38
     $pFi.Controls.AddRange(@($fTit, $fLab, $fNome, $btCop, $fIns, $fPro, $btCon, $lLog, $btFim))
 
     $f.Controls.AddRange(@($pOp, $pPr, $pFi))
+    Set-TemaControles $f
     $Script:UI = @{
         Form = $f; PnlOp = $pOp; PnlProg = $pPr; PnlFim = $pFi; ChkVdd = $chk; BtInstalar = $btInst; BtCancelar = $btCan
         Icones = $icones; Rotulos = $rotulos; Barra = $barra; Status = $stat; LinkLogin = $link; BtPular = $btPular
@@ -708,8 +696,9 @@ function Switch-Detalhes {
     $u.Detalhes.Visible = $u.Expandido
     $delta = 176
     $h = if ($u.Expandido) { 430 + $delta } else { 430 }
-    $u.Form.ClientSize = New-Object Drawing.Size(620, $h)
-    $u.PnlProg.Height = $h - 70
+    $s = Get-EscalaTema $u.Form
+    $u.Form.ClientSize = New-Object Drawing.Size([int](620 * $s), [int]($h * $s))
+    $u.PnlProg.Height = [int](($h - 70) * $s)
     $u.LinkDet.Text = $(if ($u.Expandido) { (T 'i.det_ocultar') + ' ' + [char]0x25B4 } else { (T 'i.det_mostrar') + ' ' + [char]0x25BE })
     [System.Windows.Forms.Application]::DoEvents()
 }
@@ -720,12 +709,13 @@ function Set-IconeEtapa {
     $u = $Script:UI
     if (-not $u -or $N -lt 1 -or $N -gt $u.Icones.Count) { return }
     $ic = $u.Icones[$N - 1]; $rt = $u.Rotulos[$N - 1]
+    $txt = [SmdTheme]::Text
     switch ($Estado) {
-        'andando' { $ic.Text = [string][char]0x23F3; $ic.ForeColor = $Script:Azul; $rt.ForeColor = [Drawing.Color]::Black; $rt.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
-        'ok'      { $ic.Text = [string][char]0x2713; $ic.ForeColor = $Script:Verde; $rt.ForeColor = [Drawing.Color]::Black; $rt.Font = New-Object Drawing.Font('Segoe UI', 10) }
-        'aviso'   { $ic.Text = [string][char]0x26A0; $ic.ForeColor = $Script:Ambar; $rt.ForeColor = [Drawing.Color]::Black; $rt.Font = New-Object Drawing.Font('Segoe UI', 10) }
-        'falha'   { $ic.Text = [string][char]0x2717; $ic.ForeColor = $Script:Vermelho; $rt.ForeColor = [Drawing.Color]::Black; $rt.Font = New-Object Drawing.Font('Segoe UI', 10) }
-        default   { $ic.Text = [string][char]0x00B7; $ic.ForeColor = [Drawing.Color]::Gray; $rt.ForeColor = [Drawing.Color]::Gray }
+        'andando' { $ic.Text = [string][char]0x25CF; $ic.ForeColor = [SmdTheme]::Sun1; $rt.ForeColor = $txt; $rt.Font = New-Object Drawing.Font('Segoe UI Semibold', 10) }
+        'ok'      { $ic.Text = [string][char]0x2713; $ic.ForeColor = [SmdTheme]::Ok; $rt.ForeColor = $txt; $rt.Font = New-Object Drawing.Font('Segoe UI', 10) }
+        'aviso'   { $ic.Text = [string][char]0x26A0; $ic.ForeColor = [SmdTheme]::Warn; $rt.ForeColor = $txt; $rt.Font = New-Object Drawing.Font('Segoe UI', 10) }
+        'falha'   { $ic.Text = [string][char]0x2717; $ic.ForeColor = [SmdTheme]::Err; $rt.ForeColor = $txt; $rt.Font = New-Object Drawing.Font('Segoe UI', 10) }
+        default   { $ic.Text = [string][char]0x00B7; $ic.ForeColor = [SmdTheme]::Lilac; $rt.ForeColor = [SmdTheme]::Lilac }
     }
     [System.Windows.Forms.Application]::DoEvents()
 }
@@ -776,7 +766,9 @@ function Show-Final {
 }
 
 function Get-AtalhoConectar {
-    foreach ($n in (Get-TextoTodosIdiomas 'i.atalho_nome')) {
+    # procura o atalho atual (SunMoonDesk) e, se faltar, o nome antigo de qualquer idioma
+    $nomes = @(Get-TextoTodosIdiomas 'i.atalho_nome') + @(Get-TextoTodosIdiomas 'i.atalho_nome_antigo')
+    foreach ($n in $nomes) {
         $p = Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) ($n + '.lnk')
         if (Test-Path $p) { return $p }
     }
@@ -794,12 +786,13 @@ function Start-Conectar {
 
 # Janelinha "aplicando a senha" (barra continua) usada no -SoSenha.
 function New-FormAplicando {
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = (T 's.titulo'); $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.ControlBox = $false
-    $f.ClientSize = New-Object Drawing.Size(440, 110); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
-    $l = New-Object System.Windows.Forms.Label; $l.Text = (T 's.aplicando'); $l.SetBounds(16, 14, 408, 48)
-    $b = New-Object System.Windows.Forms.ProgressBar; $b.Style = 'Marquee'; $b.SetBounds(16, 70, 408, 18)
+    $f = New-FormTema -Titulo (T 's.titulo') -Largura 440 -Altura 130
+    $f.ControlBox = $false; $f.TopMost = $true
+    $l = New-Object System.Windows.Forms.Label; $l.Text = (T 's.aplicando'); $l.SetBounds(16, 14, 408, 52)
+    $b = New-BarraTema 16 80 408 20; $b.Marquee = $true
     $f.Controls.AddRange(@($l, $b))
+    Set-TemaControles $f
+    $null = Add-CabecalhoTema -Form $f -Subtitulo (((T 's.titulo') -split ' — ')[-1]) -Altura 52
     return $f
 }
 
@@ -928,7 +921,7 @@ if ($Script:ModoJanela) {
     $Host.UI.RawUI.WindowTitle = (T 'i.janela_titulo')
 }
 
-Escrever-Log ("=== Acesso Remoto v{0}: {1} ===" -f $Script:Versao, (T 'i.titulo_log')) 'White'
+Escrever-Log ("=== SunMoonDesk v{0}: {1} ===" -f $Script:Versao, (T 'i.titulo_log')) 'White'
 Escrever-Log ("Log: {0}" -f $Script:ArqLog) 'DarkGray'
 
 # ---- 1. Programas ----
@@ -1225,7 +1218,7 @@ try {
     $origem = $PSScriptRoot
     New-Item -ItemType Directory -Path $Script:DestinoApp -Force | Out-Null
     if ((Resolve-Path $origem).Path.TrimEnd('\') -ne (Resolve-Path $Script:DestinoApp).Path.TrimEnd('\')) {
-        foreach ($f in @('conectar.ps1', 'conectar.vbs', 'Conectar.bat', 'conectar.ico', 'idioma.ps1', 'comum.ps1', 'versao.txt', 'instalar.ps1', 'desinstalar.ps1')) {
+        foreach ($f in @('conectar.ps1', 'conectar.vbs', 'Conectar.bat', 'sunmoondesk.ico', 'idioma.ps1', 'comum.ps1', 'tema.ps1', 'versao.txt', 'instalar.ps1', 'desinstalar.ps1')) {
             $s = Join-Path $origem $f
             if (Test-Path $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $Script:DestinoApp $f) -Force }
         }
@@ -1233,15 +1226,15 @@ try {
     $ps1 = Join-Path $Script:DestinoApp 'conectar.ps1'
     if (-not (Test-Path $ps1)) { throw (T 'i.conectar_ausente') }
     $vbs = Join-Path $Script:DestinoApp 'conectar.vbs'
-    $ico = Join-Path $Script:DestinoApp 'conectar.ico'
+    $ico = Join-Path $Script:DestinoApp 'sunmoondesk.ico'
     $moon = Get-ChildItem -Path $env:ProgramFiles -Filter 'Moonlight.exe' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1
     $icone = if (Test-Path $ico) { $ico } elseif ($moon) { $moon.FullName } else { "$env:SystemRoot\System32\imageres.dll,109" }
     $ws = New-Object -ComObject WScript.Shell
     $nomeAtalho = (T 'i.atalho_nome') + '.lnk'
     $pastas = @([Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('CommonPrograms'))
-    # remove atalhos antigos de outro idioma (evita duplicar ao reinstalar)
+    # remove os atalhos antigos "Conectar a outro PC" (pt/en/es, v1.3.x e anteriores) da Area de Trabalho publica e do Menu Iniciar
     foreach ($pasta in $pastas) {
-        foreach ($n in (Get-TextoTodosIdiomas 'i.atalho_nome')) {
+        foreach ($n in ((Get-TextoTodosIdiomas 'i.atalho_nome_antigo') + (Get-TextoTodosIdiomas 'i.atalho_nome'))) {
             $velho = Join-Path $pasta ($n + '.lnk')
             if (($n + '.lnk') -ne $nomeAtalho -and (Test-Path $velho)) { Remove-Item $velho -Force -ErrorAction SilentlyContinue }
         }
@@ -1264,7 +1257,7 @@ try {
     }
     # entrada em Configuracoes > Aplicativos
     try {
-        Set-RegistroDesinstalacao -Caminho $Script:ChaveDesinstalar -Versao $Script:Versao -Pasta $Script:DestinoApp -Icone $(if ($moon) { $moon.FullName } else { '' })
+        Set-RegistroDesinstalacao -Caminho $Script:ChaveDesinstalar -Versao $Script:Versao -Pasta $Script:DestinoApp -Icone $(if (Test-Path $ico) { $ico } else { '' })
         Ok (T 'i.registro_ok')
     } catch { Aviso (T 'i.registro_falhou' $_.Exception.Message) }
 } catch { Falha (T 'i.falha_etapa' 7 $_.Exception.Message) }
