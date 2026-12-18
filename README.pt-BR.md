@@ -140,6 +140,7 @@ Pronto: no celular, toque no PC para conectar. Isso só é feito uma vez por apa
 | "Senha incorreta" | Confira a senha de acesso **do outro PC**. Se esqueceu, abra o Conectar naquele PC e use **Trocar senha de acesso**. |
 | "Não consegui falar com…" | O outro PC está desligado, sem internet ou com o Tailscale desconectado (ícone do Tailscale perto do relógio). |
 | O PC aparece online mas não conecta | O Sunshine dele não respondeu. No outro PC: rode o instalador do Acesso Remoto de novo (ele libera o firewall para o Tailscale e reinicia o Sunshine). Se tiver antivírus com firewall próprio, libere o Sunshine nele. |
+| O pedido de pareamento não aparece / "PC inesperado" (`Found unexpected PC`) | Acontece quando o outro PC mudou de identidade (ex.: Sunshine reinstalado ou senha trocada em versão antiga) e o Moonlight ainda guarda o cadastro velho dele. A partir da v1.3.2 o **Conectar resolve sozinho**: detecta, apaga só esse PC do cadastro do Moonlight e refaz o pareamento. Plano B manual: abra o Moonlight, clique com o botão direito no PC e escolha **Excluir PC** (Delete PC); depois conecte de novo pelo Conectar. |
 | Imagem travando | No Moonlight, ⚙ → baixe a **taxa de bits** (ex.: 10–20 Mbps) ou a resolução. |
 | Tela preta com o monitor desligado | Rode o instalador de novo, marque **Monitor virtual** (avançado) e instale. |
 | A janela do instalador não aparece | Rode `Instalar.bat -SemJanela` (do zip) para ver a versão em console; o log fica em `C:\ProgramData\AcessoRemoto\instalar.log`. |

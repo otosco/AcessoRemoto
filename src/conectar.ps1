@@ -241,8 +241,8 @@ function Get-TailscaleJsonBruto {
 }
 
 function Test-MoonlightPareado {
-    param([string]$Exe, [string]$HostAlvo)
-    $r = Invoke-Capturar -Exe $Exe -Argumentos ('list "{0}"' -f $HostAlvo) -TimeoutSeg 25
+    param([string]$Exe, [string]$HostAlvo, [int]$TimeoutSeg = 25)
+    $r = Invoke-Capturar -Exe $Exe -Argumentos ('list "{0}"' -f $HostAlvo) -TimeoutSeg $TimeoutSeg
     if ($r.Expirou) { return $false }
     if ($r.Codigo -ne 0) { return $false }
     if ($r.Saida -match '(?i)not paired|n[aã]o pareado|pair') { if ($r.Saida -match '(?i)not paired|n[aã]o pareado') { return $false } }
@@ -399,12 +399,12 @@ function Send-PinSunshine {
         Write-LogConectar ("POST /api/pin: " + $corpo)
         $resp = Invoke-RestMethod -Method Post -Uri $uri -Headers (New-CabecalhoBasic $Usuario $Senha) -ContentType 'application/json' -Body $corpo -TimeoutSec 15
         Write-LogConectar ("resposta do POST: " + ($resp | ConvertTo-Json -Compress -Depth 4))
-        if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = ''; Senha = $false } }
-        return [pscustomobject]@{ Ok = $false; Erro = (T 'c.p_recusou_pin'); Senha = $false }
+        if ($resp.status -eq $true) { return [pscustomobject]@{ Ok = $true; Erro = ''; Senha = $false; Recusado = $false } }
+        return [pscustomobject]@{ Ok = $false; Erro = (T 'c.p_recusou_pin'); Senha = $false; Recusado = $true }
     } catch {
         $cod = 0; try { $cod = [int]$_.Exception.Response.StatusCode } catch { }
         Write-LogConectar ("erro no POST /api/pin (HTTP {0}): {1} {2}" -f $cod, $_.Exception.Message, $_.ErrorDetails.Message)
-        return [pscustomobject]@{ Ok = $false; Erro = $_.Exception.Message; Senha = ($cod -eq 401) }
+        return [pscustomobject]@{ Ok = $false; Erro = $_.Exception.Message; Senha = ($cod -eq 401); Recusado = $false }
     }
 }
 
@@ -468,12 +468,12 @@ function Start-ParMoonlight {
     $p = Start-Process -FilePath $Exe -ArgumentList ('pair "{0}" --pin {1}' -f $HostAlvo, $Pin) -WindowStyle Hidden -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
     $null = $p.Handle
     Write-LogConectar ("Moonlight pair iniciado (pid {0})" -f $p.Id)
-    return [pscustomobject]@{ Proc = $p; Out = $o; Err = $e }
+    return [pscustomobject]@{ Proc = $p; Out = $o; Err = $e; Inicio = (Get-Date) }
 }
 
 function Get-SaidaPar {
-    param($Par)
-    try { return ((@(Get-Content -LiteralPath $Par.Out -ErrorAction SilentlyContinue) + @(Get-Content -LiteralPath $Par.Err -ErrorAction SilentlyContinue)) | Where-Object { $_ } | Select-Object -Last 12) -join ' || ' } catch { return '' }
+    param($Par, [int]$Max = 12)
+    try { return ((@(Get-Content -LiteralPath $Par.Out -ErrorAction SilentlyContinue) + @(Get-Content -LiteralPath $Par.Err -ErrorAction SilentlyContinue)) | Where-Object { $_ } | Select-Object -Last $Max) -join ' || ' } catch { return '' }
 }
 
 function Stop-ParMoonlight {
@@ -481,6 +481,174 @@ function Stop-ParMoonlight {
     if (-not $Par) { return }
     try { if (-not $Par.Proc.HasExited) { $Par.Proc.Kill() } } catch { }
     Remove-Item $Par.Out, $Par.Err -Force -ErrorAction SilentlyContinue
+}
+
+# Texto de tudo o que o "pair" disse: a saida redirecionada + o log que o Moonlight grava em %TEMP%\Moonlight-<epoch>.log
+# (sem console ele escreve la, e e la que aparece "Found unexpected PC"). Desde = hora em que o pair comecou.
+function Get-SaidaParCompleta {
+    param($Par, [datetime]$Desde = [datetime]::MinValue, [string]$PastaTemp = $env:TEMP)
+    $txt = ''
+    try { $txt = (@(Get-Content -LiteralPath $Par.Out -ErrorAction SilentlyContinue) + @(Get-Content -LiteralPath $Par.Err -ErrorAction SilentlyContinue)) -join "`n" } catch { }
+    try {
+        $log = Get-ChildItem -LiteralPath $PastaTemp -Filter 'Moonlight-*.log' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -ge $Desde.AddSeconds(-5) } | Sort-Object LastWriteTime | Select-Object -Last 1
+        if ($log) {
+            $fs = New-Object IO.FileStream($log.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $sr = New-Object IO.StreamReader($fs); $txt += "`n" + $sr.ReadToEnd() } finally { $fs.Dispose() }
+        }
+    } catch { }
+    return $txt
+}
+
+# Decide o que fazer enquanto o pedido de pareamento NAO apareceu no Sunshine (funcao pura).
+#   'esperar'      segue esperando o pedido
+#   'limpar-host'  o Moonlight guarda este host com identidade velha: apagar a entrada dele e refazer (so uma vez)
+#   'falhar'       acabou o tempo
+# Pedidos = quantos pedidos utilizaveis ja apareceram; Segundos = tempo desde que o pair iniciou.
+function Get-AcaoParSemPedido {
+    param([string]$Saida, [int]$Pedidos, [double]$Segundos, [bool]$ParVivo = $true, [bool]$JaLimpou = $false, [double]$LimiteSeg = 30)
+    if ($Pedidos -gt 0) { return 'esperar' }
+    if (-not $JaLimpou) {
+        if ($Saida -match 'Found unexpected PC' -and $Segundos -ge 8) { return 'limpar-host' }
+        if ($ParVivo -and $Segundos -ge 20) { return 'limpar-host' }
+    }
+    if ($Segundos -ge $LimiteSeg) { return 'falhar' }
+    return 'esperar'
+}
+
+# ---- registro do Moonlight (Qt QSettings em HKCU) ----
+# Formato observado (Moonlight 6.x): ...\Moonlight\hosts  (size = QWORD, quantidade) e subchaves 1..N, cada uma com os
+# valores hostname, uuid, srvcert, localaddress/localport, remoteaddress, ipv6address, manualaddress/manualport e a
+# subchave apps\. O par do cliente (certificate/key/uniqueid) fica na raiz e NAO e tocado aqui.
+$Script:ChaveMoonlight = 'HKCU:\Software\Moonlight Game Streaming Project\Moonlight'
+
+function Stop-MoonlightProcessos {
+    try { Get-Process -Name 'Moonlight' -ErrorAction SilentlyContinue | ForEach-Object { try { $_.Kill(); [void]$_.WaitForExit(3000) } catch { } } } catch { }
+}
+
+# Remove do array "hosts" so as entradas do host alvo (por endereco ou nome) e recompacta os indices 1..N.
+# Falhando no meio, apaga o array inteiro (o Moonlight redescobre). Retorna @{Removidos; Modo(entrada|tudo|nada); Erro}.
+function Remove-HostMoonlightRegistro {
+    param([string]$HostAlvo, [string]$Chave = $Script:ChaveMoonlight)
+    $res = [pscustomobject]@{ Removidos = 0; Modo = 'nada'; Erro = '' }
+    $hk = $Chave.TrimEnd('\') + '\hosts'
+    if (-not (Test-Path -LiteralPath $hk)) { return $res }
+    $alvo = $HostAlvo.Trim().TrimEnd('.').ToLowerInvariant()
+    $curto = ($alvo -split '\.')[0]
+    $paraReg = { param($c) ($c -replace '^HKCU:', 'HKCU' -replace '^HKEY_CURRENT_USER:', 'HKCU').TrimEnd('\') }
+    try {
+        $entradas = @(Get-ChildItem -LiteralPath $hk | Where-Object { $_.PSChildName -match '^\d+$' } | Sort-Object { [int]$_.PSChildName })
+        $ficam = New-Object Collections.ArrayList
+        $apagar = @()
+        foreach ($e in $entradas) {
+            $p = Get-ItemProperty -LiteralPath $e.PSPath
+            $casa = $false
+            foreach ($campo in 'manualaddress', 'localaddress', 'remoteaddress', 'ipv6address') {
+                $v = [string]$p.$campo
+                if ($v -and $v.Trim().TrimEnd('.').ToLowerInvariant() -eq $alvo) { $casa = $true }
+            }
+            $nome = ([string]$p.hostname).Trim().ToLowerInvariant()
+            if ($nome -and ($nome -eq $alvo -or ($alvo -notmatch '^[\d.:]+$' -and $nome -eq $curto))) { $casa = $true }
+            if ($casa) { $apagar += $e } else { [void]$ficam.Add($e) }
+        }
+        if ($apagar.Count -eq 0) { return $res }
+        foreach ($e in $apagar) { Remove-Item -LiteralPath $e.PSPath -Recurse -Force }
+        $novo = 0
+        foreach ($e in $ficam) {
+            $novo++
+            $velho = [int]$e.PSChildName
+            if ($velho -ne $novo) {
+                $src = & $paraReg $e.PSPath.Replace('Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER', 'HKCU')
+                $dst = (& $paraReg $hk) + '\' + $novo
+                $null = & reg.exe copy $src $dst /s /f
+                if ($LASTEXITCODE -ne 0) { throw "reg copy falhou ($LASTEXITCODE)" }
+                Remove-Item -LiteralPath $e.PSPath -Recurse -Force
+            }
+        }
+        Set-ItemProperty -LiteralPath $hk -Name 'size' -Value ([int64]$ficam.Count) -Type QWord
+        $res.Removidos = $apagar.Count; $res.Modo = 'entrada'
+    } catch {
+        $res.Erro = $_.Exception.Message
+        try {
+            Remove-Item -LiteralPath $hk -Recurse -Force
+            New-Item -Path $hk -Force | Out-Null
+            Set-ItemProperty -LiteralPath $hk -Name 'size' -Value ([int64]0) -Type QWord
+            $res.Modo = 'tudo'
+        } catch { $res.Erro += ' / ' + $_.Exception.Message }
+    }
+    return $res
+}
+
+# Mata o pair, fecha o Moonlight e tira so este host do registro dele.
+function Invoke-LimpezaHostMoonlight {
+    param($Par, [string]$HostAlvo)
+    Write-LogConectar ("host com identidade velha no Moonlight: limpando a entrada de {0}" -f $HostAlvo)
+    if ($Par) { try { if (-not $Par.Proc.HasExited) { $Par.Proc.Kill() } } catch { } }
+    Stop-MoonlightProcessos
+    Wait-ComDoEvents 500
+    $r = Remove-HostMoonlightRegistro -HostAlvo $HostAlvo
+    Write-LogConectar ("limpeza do registro do Moonlight: modo={0} removidos={1} {2}" -f $r.Modo, $r.Removidos, $r.Erro)
+    return $r
+}
+
+# Espera a confirmacao do pareamento: o processo pair sair com codigo 0 OU "moonlight list" mostrar o host pareado
+# (o Moonlight as vezes pareia e deixa o processo pendurado). Checa o list a cada IntervaloListaSeg.
+# Retorna @{Ok; Via(processo|list|''); Codigo}. TestePareado e injetavel nos testes.
+function Wait-ConfirmacaoPareamento {
+    param($Par, [scriptblock]$TestePareado, [int]$TimeoutSeg = 30, [double]$IntervaloListaSeg = 3, [scriptblock]$Cancelado = { $false })
+    $r = [pscustomobject]@{ Ok = $false; Via = ''; Codigo = $null }
+    $fim = (Get-Date).AddSeconds($TimeoutSeg)
+    $proxList = (Get-Date).AddSeconds($IntervaloListaSeg)
+    while ((Get-Date) -lt $fim) {
+        if ($Par.Proc.HasExited) {
+            $r.Codigo = $Par.Proc.ExitCode
+            if ($r.Codigo -eq 0) { $r.Ok = $true; $r.Via = 'processo'; return $r }
+            if (& $TestePareado) { $r.Ok = $true; $r.Via = 'list'; return $r }
+            return $r
+        }
+        if ((Get-Date) -ge $proxList) {
+            if (& $TestePareado) {
+                $r.Ok = $true; $r.Via = 'list'
+                try { if (-not $Par.Proc.HasExited) { $Par.Proc.Kill() } } catch { }
+                return $r
+            }
+            $proxList = (Get-Date).AddSeconds($IntervaloListaSeg)
+        }
+        Start-Sleep -Milliseconds 200
+        try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+        if (& $Cancelado) { break }
+    }
+    return $r
+}
+
+# Entre os pedidos pendentes, o MAIS RECENTE (o ultimo da lista) do mesmo endereco; sem endereco, cai na escolha normal.
+function Select-PedidoMaisRecente {
+    param($Pedidos, [string]$Endereco, [string[]]$MeusIps)
+    $lista = @($Pedidos | Where-Object { $_ })
+    if ($lista.Count -eq 0) { return $null }
+    if ($Endereco) {
+        $end = ConvertTo-IpSimples $Endereco
+        $m = $lista | Where-Object { (ConvertTo-IpSimples ([string]$_.address)) -eq $end } | Select-Object -Last 1
+        if ($m) { return $m }
+    }
+    return (Select-PedidoPendente -Pedidos $lista -MeusIps $MeusIps)
+}
+
+# Envia o PIN; se o Sunshine responder status:false, repete UMA vez com o pedido mais recente do mesmo endereco.
+# Enviar = { param($idPedido) -> resultado de Send-PinSunshine }; ObterPedidos = { -> resultado de Get-PedidosPin }.
+function Invoke-EnvioPinComRetry {
+    param($Alvo, [scriptblock]$Enviar, [scriptblock]$ObterPedidos, [string[]]$MeusIps)
+    $id = if ($Alvo) { [string]$Alvo.id } else { '' }
+    $r = & $Enviar $id
+    if ($r.Ok -or $r.Senha -or -not $r.Recusado) { return $r }
+    Write-LogConectar 'POST recusado (status false): buscando o pedido mais recente e repetindo uma vez'
+    Wait-ComDoEvents 1000
+    $g = & $ObterPedidos
+    if ($g.Estado -eq 'ok') {
+        $novo = Select-PedidoMaisRecente -Pedidos $g.Pedidos -Endereco $(if ($Alvo) { [string]$Alvo.address } else { '' }) -MeusIps $MeusIps
+        if ($novo) { return (& $Enviar ([string]$novo.id)) }
+    } elseif ($g.Estado -eq 'semlista') { return (& $Enviar '') }
+    return $r
 }
 
 # Retorna @{Ok; Erro}. Erro vazio quando o usuário cancelou.
@@ -519,20 +687,26 @@ function Invoke-Pareamento {
     try {
         & $Status (T 'c.p_pedindo')
         $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
-        $reinicios = 0; $alvo = $null; $semLista = ($g.Estado -eq 'semlista'); $n = 0
-        $limite = (Get-Date).AddSeconds(30)
+        $reinicios = 0; $alvo = $null; $semLista = ($g.Estado -eq 'semlista'); $n = 0; $limpou = $false
         $meus = Get-MeusIps
         Write-LogConectar ("meus IPs: " + ($meus -join ','))
         while (-not $alvo -and -not $semLista) {
-            if ((Get-Date) -gt $limite) { return (& $falha (T 'c.p_pedido_nao_apareceu')) }
+            $seg = ((Get-Date) - $par.Inicio).TotalSeconds
             if ($par.Proc.HasExited) {
                 $cod = $par.Proc.ExitCode
+                $saidaPar = Get-SaidaParCompleta -Par $par -Desde $par.Inicio
                 Write-LogConectar ("pair saiu antes do PIN (codigo {0}): {1}" -f $cod, (Get-SaidaPar $par))
+                if (-not $limpou -and $saidaPar -match 'Found unexpected PC') {
+                    $limpou = $true
+                    Stop-ParMoonlight $par
+                    [void](Invoke-LimpezaHostMoonlight -Par $null -HostAlvo $HostAlvo)
+                    $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
+                    continue
+                }
                 if ($reinicios -ge 1) { return (& $falha (T 'c.p_encerrou' $cod)) }
                 $reinicios++
                 Stop-ParMoonlight $par
                 $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
-                $limite = (Get-Date).AddSeconds(30)
                 continue
             }
             $n++
@@ -541,28 +715,38 @@ function Invoke-Pareamento {
             if ($g.Estado -eq 'senha') { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha (T 'c.p_senha_incorreta')) }
             if ($g.Estado -eq 'semlista') { $semLista = $true; break }
             if ($g.Estado -eq 'ok') { $alvo = Select-PedidoPendente -Pedidos $g.Pedidos -MeusIps $meus; if ($alvo) { break } }
+            $acao = Get-AcaoParSemPedido -Saida (Get-SaidaParCompleta -Par $par -Desde $par.Inicio) -Pedidos 0 -Segundos $seg -ParVivo (-not $par.Proc.HasExited) -JaLimpou $limpou
+            if ($acao -eq 'limpar-host') {
+                $limpou = $true
+                Write-LogConectar ("sem pedido ha {0:N0}s: {1}" -f $seg, (Get-SaidaPar $par))
+                Stop-ParMoonlight $par
+                [void](Invoke-LimpezaHostMoonlight -Par $null -HostAlvo $HostAlvo)
+                $par = Start-ParMoonlight -Exe $Exe -HostAlvo $HostAlvo -Pin $pin
+                continue
+            }
+            if ($acao -eq 'falhar') { return (& $falha (T 'c.p_pedido_nao_apareceu')) }
             Wait-ComDoEvents 1000
         }
         if ($semLista) { Write-LogConectar 'host sem lista de pedidos (Sunshine antigo): POST sem pairing_id'; Wait-ComDoEvents 2000 }
 
         # 3) envia o PIN
         & $Status (T 'c.p_enviando')
-        $idPedido = if ($alvo) { [string]$alvo.id } else { '' }
-        $r = Send-PinSunshine -HostAlvo $HostAlvo -Pin $pin -Usuario $cred.Usuario -Senha $cred.Senha -NomeMicro $env:COMPUTERNAME -PairingId $idPedido
+        $r = Invoke-EnvioPinComRetry -Alvo $alvo -MeusIps $meus `
+            -Enviar { param($id) Send-PinSunshine -HostAlvo $HostAlvo -Pin $pin -Usuario $cred.Usuario -Senha $cred.Senha -NomeMicro $env:COMPUTERNAME -PairingId $id } `
+            -ObterPedidos { Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha }
         if (-not $r.Ok) {
             if ($r.Senha) { Remove-SenhaLembrada -HostAlvo $HostAlvo; return (& $falha (T 'c.p_senha_incorreta')) }
             return (& $falha $r.Erro)
         }
         if ($cred.Lembrar -and -not $lembrada) { [void](Save-SenhaLembrada -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha) }
 
-        # 4) espera o Moonlight confirmar
+        # 4) espera o Moonlight confirmar: o pair sair com codigo 0 OU o "list" mostrar o host pareado
         & $Status (T 'c.p_finalizando')
-        $terminou = Wait-Processo -Proc $par.Proc -TimeoutSeg 30
-        if (-not $terminou) { return (& $falha (T 'c.p_nao_confirmou')) }
-        $cod = $par.Proc.ExitCode
-        Write-LogConectar ("Moonlight pair terminou: codigo {0}; saida: {1}" -f $cod, (Get-SaidaPar $par))
-        if ($cod -ne 0) { return (& $falha (T 'c.p_nao_parear' $cod)) }
-        return [pscustomobject]@{ Ok = $true; Erro = '' }
+        $conf = Wait-ConfirmacaoPareamento -Par $par -TestePareado { Test-MoonlightPareado -Exe $Exe -HostAlvo $HostAlvo -TimeoutSeg 8 } -TimeoutSeg 30 -IntervaloListaSeg 3
+        Write-LogConectar ("confirmacao do pareamento: ok={0} via={1} codigo={2}; saida: {3}" -f $conf.Ok, $conf.Via, $conf.Codigo, (Get-SaidaPar $par))
+        if ($conf.Ok) { return [pscustomobject]@{ Ok = $true; Erro = '' } }
+        if ($null -ne $conf.Codigo) { return (& $falha (T 'c.p_nao_parear' $conf.Codigo)) }
+        return (& $falha (T 'c.p_nao_confirmou'))
     } finally { Stop-ParMoonlight $par }
 }
 

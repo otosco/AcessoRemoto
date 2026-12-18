@@ -69,7 +69,7 @@ Set-Idioma 'pt'; Verifica 'T com chave inexistente devolve a chave' ((T 'nao.exi
 # ---------------------------------------------------------------- 3. funcoes puras
 Write-Host '[3] Funcoes puras' -ForegroundColor Cyan
 . (Join-Path $src 'comum.ps1')
-Verifica 'versao.txt unica = 1.3.1' ((Get-VersaoApp -Pasta $src) -eq '1.3.1') (Get-VersaoApp -Pasta $src)
+Verifica 'versao.txt unica = 1.3.2' ((Get-VersaoApp -Pasta $src) -eq '1.3.2') (Get-VersaoApp -Pasta $src)
 Verifica '1.10.0 > 1.9.0' ((Compare-Versao '1.10.0' '1.9.0') -eq 1)
 Verifica 'v1.2.0 = 1.2.0' ((Compare-Versao 'v1.2.0' '1.2.0') -eq 0)
 Verifica '1.2 = 1.2.0 (completa com zeros)' ((Compare-Versao '1.2' '1.2.0') -eq 0)
@@ -238,6 +238,181 @@ try {
     Verifica 'log do Sunshine: sem erros, devolve o final (5 linhas)' ($rel2.Count -eq 5 -and $rel2[4] -like '*linha 30')
 } finally { Remove-Item $tmpLog -Force -ErrorAction SilentlyContinue }
 Verifica 'log do Sunshine: arquivo ausente -> vazio' (@(Get-LinhasLogSunshine -Arquivo ($tmpLog + '.nao')).Count -eq 0)
+
+# --- v1.3.2: pareamento (confirmacao por list, host velho, retry do PIN) -- sem tocar no Moonlight nem no Sunshine reais
+$Script:ModoDemo = $true   # Write-LogConectar nao grava no log real durante os testes
+Verifica 'acao sem pedido: pedido apareceu -> esperar' ((Get-AcaoParSemPedido -Saida '' -Pedidos 1 -Segundos 40) -eq 'esperar')
+Verifica 'acao sem pedido: 3 s sem pedido, sem pista -> esperar' ((Get-AcaoParSemPedido -Saida '' -Pedidos 0 -Segundos 3) -eq 'esperar')
+Verifica 'acao sem pedido: "Found unexpected PC" antes de 8 s -> esperar' ((Get-AcaoParSemPedido -Saida 'Found unexpected PC "A" looking for "A"' -Pedidos 0 -Segundos 5) -eq 'esperar')
+Verifica 'acao sem pedido: "Found unexpected PC" apos 8 s -> limpar-host' ((Get-AcaoParSemPedido -Saida 'Qt Warning: Found unexpected PC "A" looking for "A"' -Pedidos 0 -Segundos 8.5) -eq 'limpar-host')
+Verifica 'acao sem pedido: pair pendurado 20 s sem pedido -> limpar-host' ((Get-AcaoParSemPedido -Saida 'nada' -Pedidos 0 -Segundos 21 -ParVivo $true) -eq 'limpar-host')
+Verifica 'acao sem pedido: pair ja morto aos 21 s (sem pista) -> esperar' ((Get-AcaoParSemPedido -Saida 'nada' -Pedidos 0 -Segundos 21 -ParVivo $false) -eq 'esperar')
+Verifica 'acao sem pedido: depois de limpar, 30 s -> falhar (so limpa uma vez)' ((Get-AcaoParSemPedido -Saida 'Found unexpected PC' -Pedidos 0 -Segundos 31 -JaLimpou $true) -eq 'falhar' -and (Get-AcaoParSemPedido -Saida 'Found unexpected PC' -Pedidos 0 -Segundos 12 -JaLimpou $true) -eq 'esperar')
+Verifica 'acao sem pedido: 30 s sem nada e sem pair vivo -> falhar' ((Get-AcaoParSemPedido -Saida '' -Pedidos 0 -Segundos 30 -ParVivo $false) -eq 'falhar')
+
+$tmpPar = Join-Path ([IO.Path]::GetTempPath()) ('ar_par_' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmpPar | Out-Null
+try {
+    $fo = Join-Path $tmpPar 'o.txt'; $fe = Join-Path $tmpPar 'e.txt'
+    Set-Content $fo 'linha da saida'; Set-Content $fe ''
+    Set-Content (Join-Path $tmpPar 'Moonlight-1797599999.log') '00:00:01 - Qt Warning: Found unexpected PC "X" looking for "X"'
+    $parFalso = [pscustomobject]@{ Out = $fo; Err = $fe }
+    $txtPar = Get-SaidaParCompleta -Par $parFalso -Desde (Get-Date).AddMinutes(-1) -PastaTemp $tmpPar
+    Verifica 'saida do pair inclui o log Moonlight-*.log da pasta temp' ($txtPar -match 'linha da saida' -and $txtPar -match 'Found unexpected PC')
+    $txtVelho = Get-SaidaParCompleta -Par $parFalso -Desde (Get-Date).AddMinutes(10) -PastaTemp $tmpPar
+    Verifica 'log mais antigo que o inicio do pair e ignorado' ($txtVelho -notmatch 'Found unexpected PC')
+} finally { Remove-Item $tmpPar -Recurse -Force -ErrorAction SilentlyContinue }
+
+# confirmacao do pareamento: processo falso (sem Moonlight real)
+function New-ParFalso { param([bool]$Saiu = $false, [int]$Codigo = 0)
+    $pr = [pscustomobject]@{ HasExited = $Saiu; ExitCode = $Codigo; Matou = $false }
+    $pr | Add-Member -MemberType ScriptMethod -Name Kill -Value { $this.Matou = $true; $this.HasExited = $true }
+    return [pscustomobject]@{ Proc = $pr }
+}
+$Script:ChecagensList = 0
+$c1 = Wait-ConfirmacaoPareamento -Par (New-ParFalso -Saiu $true -Codigo 0) -TestePareado { $false } -TimeoutSeg 5 -IntervaloListaSeg 0.2
+Verifica 'confirmacao: pair saiu com 0 -> ok via processo' ($c1.Ok -and $c1.Via -eq 'processo' -and $c1.Codigo -eq 0)
+$pf = New-ParFalso
+$c2 = Wait-ConfirmacaoPareamento -Par $pf -TestePareado { $Script:ChecagensList++; $Script:ChecagensList -ge 2 } -TimeoutSeg 8 -IntervaloListaSeg 0.3
+Verifica 'confirmacao: pair pendurado mas list pareado -> ok via list e mata o pair' ($c2.Ok -and $c2.Via -eq 'list' -and $pf.Proc.Matou -and $Script:ChecagensList -eq 2)
+$c3 = Wait-ConfirmacaoPareamento -Par (New-ParFalso) -TestePareado { $false } -TimeoutSeg 1 -IntervaloListaSeg 0.3
+Verifica 'confirmacao: nem processo nem list em tempo -> falha sem codigo' (-not $c3.Ok -and $c3.Via -eq '' -and $null -eq $c3.Codigo)
+$c4 = Wait-ConfirmacaoPareamento -Par (New-ParFalso -Saiu $true -Codigo 5) -TestePareado { $false } -TimeoutSeg 5 -IntervaloListaSeg 0.2
+Verifica 'confirmacao: pair saiu com 5 e list nao pareado -> falha com codigo 5' (-not $c4.Ok -and $c4.Codigo -eq 5)
+$c5 = Wait-ConfirmacaoPareamento -Par (New-ParFalso -Saiu $true -Codigo 5) -TestePareado { $true } -TimeoutSeg 5 -IntervaloListaSeg 0.2
+Verifica 'confirmacao: pair saiu com 5 mas list pareado -> ok via list' ($c5.Ok -and $c5.Via -eq 'list')
+
+# retry do POST com status:false (pedidos simulados)
+$pedSim = '{"pairings":[{"id":"velho","address":"100.101.102.50","name":"PC"},{"id":"outro","address":"100.101.102.77","name":"X"},{"id":"novo","address":"100.101.102.50","name":"PC"}]}' | ConvertFrom-Json
+$sm = Select-PedidoMaisRecente -Pedidos $pedSim.pairings -Endereco '100.101.102.50' -MeusIps @('100.101.102.50')
+Verifica 'pedido mais recente: o ultimo do mesmo endereco' ($sm.id -eq 'novo')
+Verifica 'pedido mais recente: sem endereco cai na escolha normal (pelos meus IPs)' ((Select-PedidoMaisRecente -Pedidos $pedSim.pairings -Endereco '' -MeusIps @('100.101.102.77')).id -eq 'outro')
+$Script:Envios = New-Object Collections.ArrayList
+$alvoSim = $pedSim.pairings[0]
+$obter = { [pscustomobject]@{ Estado = 'ok'; Pedidos = @($pedSim.pairings); Detalhe = '' } }
+$envia1 = { param($id) [void]$Script:Envios.Add($id); if ($id -eq 'novo') { [pscustomobject]@{ Ok = $true; Erro = ''; Senha = $false; Recusado = $false } } else { [pscustomobject]@{ Ok = $false; Erro = 'recusou'; Senha = $false; Recusado = $true } } }
+$rr = Invoke-EnvioPinComRetry -Alvo $alvoSim -Enviar $envia1 -ObterPedidos $obter -MeusIps @('100.101.102.50')
+Verifica 'retry: status:false -> repete com o pedido mais recente e passa' ($rr.Ok -and ($Script:Envios -join ',') -eq 'velho,novo')
+$Script:Envios.Clear()
+$enviaSempreNao = { param($id) [void]$Script:Envios.Add($id); [pscustomobject]@{ Ok = $false; Erro = 'recusou'; Senha = $false; Recusado = $true } }
+$rr2 = Invoke-EnvioPinComRetry -Alvo $alvoSim -Enviar $enviaSempreNao -ObterPedidos $obter -MeusIps @('100.101.102.50')
+Verifica 'retry: recusado de novo -> so UMA repeticao e falha' (-not $rr2.Ok -and $Script:Envios.Count -eq 2)
+$Script:Envios.Clear()
+$enviaOk = { param($id) [void]$Script:Envios.Add($id); [pscustomobject]@{ Ok = $true; Erro = ''; Senha = $false; Recusado = $false } }
+$rr3 = Invoke-EnvioPinComRetry -Alvo $alvoSim -Enviar $enviaOk -ObterPedidos $obter -MeusIps @('100.101.102.50')
+Verifica 'retry: sucesso de primeira -> nao repete' ($rr3.Ok -and $Script:Envios.Count -eq 1)
+$Script:Envios.Clear()
+$enviaSenha = { param($id) [void]$Script:Envios.Add($id); [pscustomobject]@{ Ok = $false; Erro = '401'; Senha = $true; Recusado = $false } }
+$rr4 = Invoke-EnvioPinComRetry -Alvo $alvoSim -Enviar $enviaSenha -ObterPedidos $obter -MeusIps @('100.101.102.50')
+Verifica 'retry: senha errada (401) nao repete' (-not $rr4.Ok -and $rr4.Senha -and $Script:Envios.Count -eq 1)
+
+# limpeza do host no registro do Moonlight, em chave temporaria (NUNCA a chave real)
+function New-ChaveMoonlightTeste {
+    param([string]$Raiz)
+    New-Item -Path $Raiz -Force | Out-Null
+    Set-ItemProperty $Raiz -Name 'uniqueid' -Value 'aaaa1111bbbb2222'
+    Set-ItemProperty $Raiz -Name 'certificate' -Value "@ByteArray(-----BEGIN CERTIFICATE-----`nXXXX`n-----END CERTIFICATE-----`n)"
+    $h = "$Raiz\hosts"; New-Item $h -Force | Out-Null; Set-ItemProperty $h -Name size -Value ([int64]3) -Type QWord
+    $defs = @(
+        @{ n = 1; hostname = 'Casa'; uuid = 'U-1'; local = '192.168.1.5'; manual = ''; apps = $false },
+        @{ n = 2; hostname = 'Escritorio'; uuid = 'U-2'; local = '100.101.102.60'; manual = '100.101.102.60'; apps = $true },
+        @{ n = 3; hostname = 'Casa'; uuid = 'U-3'; local = '100.101.102.50'; manual = '100.101.102.50'; apps = $false }
+    )
+    foreach ($d in $defs) {
+        $k = "$h\$($d.n)"; New-Item $k -Force | Out-Null
+        Set-ItemProperty $k -Name hostname -Value $d.hostname; Set-ItemProperty $k -Name uuid -Value $d.uuid
+        Set-ItemProperty $k -Name srvcert -Value ("@ByteArray(-----BEGIN CERTIFICATE-----`ncert-" + $d.uuid + "`n-----END CERTIFICATE-----`n)")
+        Set-ItemProperty $k -Name localaddress -Value $d.local; Set-ItemProperty $k -Name manualaddress -Value $d.manual
+        Set-ItemProperty $k -Name localport -Value 47989 -Type DWord
+        if ($d.apps) {
+            New-Item "$k\apps" -Force | Out-Null; Set-ItemProperty "$k\apps" -Name size -Value ([int64]1) -Type QWord
+            New-Item "$k\apps\1" -Force | Out-Null; Set-ItemProperty "$k\apps\1" -Name name -Value 'Desktop'
+        }
+    }
+}
+$raizReg = 'HKCU:\Software\AcessoRemotoTeste_' + [guid]::NewGuid().ToString('N')
+try {
+    # 1) remove so a entrada do ultimo host (por endereco) e mantem as outras
+    New-ChaveMoonlightTeste -Raiz $raizReg
+    $rm1 = Remove-HostMoonlightRegistro -HostAlvo '100.101.102.50' -Chave $raizReg
+    $sz = (Get-ItemProperty "$raizReg\hosts").size
+    Verifica 'registro: remove so a entrada do endereco alvo' ($rm1.Modo -eq 'entrada' -and $rm1.Removidos -eq 1 -and $sz -eq 2 -and -not (Test-Path "$raizReg\hosts\3") -and (Get-ItemProperty "$raizReg\hosts\1").uuid -eq 'U-1' -and (Get-ItemProperty "$raizReg\hosts\2").uuid -eq 'U-2')
+    Verifica 'registro: nao mexe no par do cliente (uniqueid/certificate)' ((Get-ItemProperty $raizReg).uniqueid -eq 'aaaa1111bbbb2222' -and (Get-ItemProperty $raizReg).certificate -like '@ByteArray(-----BEGIN CERTIFICATE-----*')
+    # 2) remover a primeira: recompacta (2 -> 1, com a subchave apps)
+    Remove-Item $raizReg -Recurse -Force; New-ChaveMoonlightTeste -Raiz $raizReg
+    $rm2 = Remove-HostMoonlightRegistro -HostAlvo '192.168.1.5' -Chave $raizReg
+    $p1 = Get-ItemProperty "$raizReg\hosts\1"; $p2 = Get-ItemProperty "$raizReg\hosts\2"
+    Verifica 'registro: recompacta os indices (2->1, 3->2) e atualiza size' ($rm2.Removidos -eq 1 -and (Get-ItemProperty "$raizReg\hosts").size -eq 2 -and $p1.uuid -eq 'U-2' -and $p2.uuid -eq 'U-3' -and -not (Test-Path "$raizReg\hosts\3"))
+    Verifica 'registro: subchave apps e srvcert acompanham a entrada movida' ((Get-ItemProperty "$raizReg\hosts\1\apps\1").name -eq 'Desktop' -and (Get-ItemProperty "$raizReg\hosts\1\apps").size -eq 1 -and $p1.srvcert -like '*cert-U-2*' -and $p1.localport -eq 47989)
+    # 3) por nome (sem ser IP): remove todas as entradas desse nome
+    Remove-Item $raizReg -Recurse -Force; New-ChaveMoonlightTeste -Raiz $raizReg
+    $rm3 = Remove-HostMoonlightRegistro -HostAlvo 'casa' -Chave $raizReg
+    Verifica 'registro: por nome remove as duas entradas "Casa" e mantem a outra' ($rm3.Removidos -eq 2 -and (Get-ItemProperty "$raizReg\hosts").size -eq 1 -and (Get-ItemProperty "$raizReg\hosts\1").uuid -eq 'U-2')
+    # 4) nada casa -> nao mexe em nada
+    Remove-Item $raizReg -Recurse -Force; New-ChaveMoonlightTeste -Raiz $raizReg
+    $rm4 = Remove-HostMoonlightRegistro -HostAlvo '100.101.102.222' -Chave $raizReg
+    Verifica 'registro: host desconhecido -> nada muda' ($rm4.Modo -eq 'nada' -and (Get-ItemProperty "$raizReg\hosts").size -eq 3 -and (Test-Path "$raizReg\hosts\3"))
+    # 5) chave inexistente
+    Verifica 'registro: chave inexistente nao quebra' ((Remove-HostMoonlightRegistro -HostAlvo 'x' -Chave ($raizReg + '_nao')).Modo -eq 'nada')
+} finally { Remove-Item $raizReg -Recurse -Force -ErrorAction SilentlyContinue }
+Verifica 'chave temporaria do Moonlight apagada' (-not (Test-Path $raizReg))
+Verifica 'chave real do Moonlight e a esperada (nao e apagada pelos testes)' ($Script:ChaveMoonlight -eq 'HKCU:\Software\Moonlight Game Streaming Project\Moonlight')
+
+# --- v1.3.2: troca de senha preserva identidade/pareamentos do Sunshine (JSON simulado)
+$estAntigo = '{"root":{"uniqueid":"ABC-123","named_devices":[{"name":"PC1","cert":"-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----\n","uuid":"u1"},{"name":"PC2","cert":"c2","uuid":"u2"}]},"username":"acesso","salt":"s1","password":"h1"}'
+$estNovo = '{"username":"acesso","salt":"s2","password":"h2"}'
+$rootAnt = $null
+$tmpEst = [IO.Path]::GetTempFileName()
+try {
+    [IO.File]::WriteAllText($tmpEst, $estAntigo, (New-Object Text.UTF8Encoding($false)))
+    $rootAnt = Get-RootEstadoSunshine -Arquivo $tmpEst
+    Verifica 'estado: le o root do arquivo antigo' ($rootAnt.uniqueid -eq 'ABC-123' -and @($rootAnt.named_devices).Count -eq 2)
+    $mj = Merge-RootEstadoSunshine -JsonNovo $estNovo -RootAntigo $rootAnt
+    $mo = $mj | ConvertFrom-Json
+    Verifica 'mesclagem: arquivo novo sem root recebe o root antigo e mantem usuario/salt/senha novos' ($mo.root.uniqueid -eq 'ABC-123' -and @($mo.root.named_devices).Count -eq 2 -and $mo.root.named_devices[1].uuid -eq 'u2' -and $mo.salt -eq 's2' -and $mo.password -eq 'h2' -and $mo.username -eq 'acesso')
+    Verifica 'mesclagem: certificado com quebras de linha sobrevive' ($mo.root.named_devices[0].cert -eq "-----BEGIN CERTIFICATE-----`nMII`n-----END CERTIFICATE-----`n")
+    Verifica 'mesclagem: arquivo novo que ja tem root -> nao mexe' ($null -eq (Merge-RootEstadoSunshine -JsonNovo $estAntigo -RootAntigo $rootAnt))
+    Verifica 'mesclagem: sem root antigo -> nao mexe' ($null -eq (Merge-RootEstadoSunshine -JsonNovo $estNovo -RootAntigo $null))
+    Verifica 'mesclagem: JSON novo corrompido -> nao mexe' ($null -eq (Merge-RootEstadoSunshine -JsonNovo '{lixo' -RootAntigo $rootAnt) -and $null -eq (Merge-RootEstadoSunshine -JsonNovo '' -RootAntigo $rootAnt))
+    # arquivo: restaura de verdade, em UTF-8 sem BOM
+    [IO.File]::WriteAllText($tmpEst, $estNovo, (New-Object Text.UTF8Encoding($false)))
+    Verifica 'restaurar: grava o arquivo mesclado' (Restore-RootEstadoSunshine -Arquivo $tmpEst -RootAntigo $rootAnt)
+    $bytesEst = [IO.File]::ReadAllBytes($tmpEst)
+    Verifica 'restaurar: UTF-8 sem BOM e JSON valido com root' (-not ($bytesEst.Length -ge 3 -and $bytesEst[0] -eq 0xEF) -and ((Get-RootEstadoSunshine -Arquivo $tmpEst).uniqueid -eq 'ABC-123'))
+    [IO.File]::WriteAllText($tmpEst, '{corrompido', (New-Object Text.UTF8Encoding($false)))
+    Verifica 'restaurar: arquivo corrompido -> nao mexe' (-not (Restore-RootEstadoSunshine -Arquivo $tmpEst -RootAntigo $rootAnt) -and ([IO.File]::ReadAllText($tmpEst) -eq '{corrompido'))
+    Verifica 'estado: arquivo corrompido -> sem root' ($null -eq (Get-RootEstadoSunshine -Arquivo $tmpEst))
+} finally { Remove-Item $tmpEst -Force -ErrorAction SilentlyContinue }
+Verifica 'estado: arquivo ausente -> sem root e restaurar nao quebra' ($null -eq (Get-RootEstadoSunshine -Arquivo ($tmpEst + '.nao')) -and -not (Restore-RootEstadoSunshine -Arquivo ($tmpEst + '.nao') -RootAntigo $rootAnt))
+$instTxt = [IO.File]::ReadAllText((Join-Path $src 'instalar.ps1'), [Text.Encoding]::UTF8)
+Verifica 'Set-CredenciaisSunshine usa Get-/Restore-RootEstadoSunshine em volta do --creds' ($instTxt -match 'Get-RootEstadoSunshine -Arquivo \$ArquivoEstado' -and $instTxt -match 'Restore-RootEstadoSunshine -Arquivo \$ArquivoEstado')
+
+# --- v1.3.2: monitor virtual (objetos simulados e pastas temporarias)
+$d1 = [pscustomobject]@{ HardwareID = @('Root\MttVDD'); FriendlyName = 'Virtual Display Driver' }
+$d2 = [pscustomobject]@{ HardwareID = @('PCI\VEN_10DE'); FriendlyName = 'NVIDIA GeForce' }
+$d3 = [pscustomobject]@{ HardwareID = @('ROOT\DISPLAY\0000'); FriendlyName = 'Virtual Display Driver by MTT' }
+$d4 = [pscustomobject]@{ HardwareID = $null; FriendlyName = $null; Name = 'MttVDD Device' }
+Verifica 'VDD: HardwareID Root\MttVDD -> instalado' (Test-VddInstalado -Dispositivos @($d2, $d1))
+Verifica 'VDD: so pelo nome do driver -> instalado' ((Test-VddInstalado -Dispositivos @($d3)) -and (Test-VddInstalado -Dispositivos @($d4)))
+Verifica 'VDD: so GPU real / lista vazia / nulo -> nao instalado' (-not (Test-VddInstalado -Dispositivos @($d2)) -and -not (Test-VddInstalado -Dispositivos @()) -and -not (Test-VddInstalado -Dispositivos $null))
+$tmpV = Join-Path ([IO.Path]::GetTempPath()) ('ar_vdd_' + [guid]::NewGuid().ToString('N'))
+try {
+    $a = Join-Path $tmpV 'antigo'; New-Item -ItemType Directory -Path "$a\SignedDrivers\x86\VDD", "$a\SignedDrivers\ARM64\VDD", "$a\ferramentas" -Force | Out-Null
+    foreach ($f in "$a\SignedDrivers\x86\VDD\MttVDD.inf", "$a\SignedDrivers\ARM64\VDD\MttVDD.inf", "$a\ferramentas\devcon.exe") { Set-Content $f 'x' }
+    $fa = Find-ArquivosVdd -Pasta $a -Arq 'x86'
+    Verifica 'VDD: layout antigo (SignedDrivers\x86\VDD) acha devcon e inf x86' ($fa.Devcon.Name -eq 'devcon.exe' -and $fa.Inf.FullName -like '*\x86\VDD\MttVDD.inf')
+    Verifica 'VDD: ARM64 prefere a pasta ARM64' ((Find-ArquivosVdd -Pasta $a -Arq 'ARM64').Inf.FullName -like '*\ARM64\VDD\MttVDD.inf')
+    $b = Join-Path $tmpV 'novo'; New-Item -ItemType Directory -Path "$b\a\b\c\x64\driver", "$b\x\y" -Force | Out-Null
+    Set-Content "$b\a\b\c\x64\driver\MttVDD.inf" 'x'; Set-Content "$b\x\y\devcon.exe" 'x'
+    $fb = Find-ArquivosVdd -Pasta $b -Arq 'x86'
+    Verifica 'VDD: layout novo (profundo, x64) e achado recursivamente' ($fb.Devcon.FullName -like '*\x\y\devcon.exe' -and $fb.Inf.FullName -like '*\x64\driver\MttVDD.inf')
+    $c = Join-Path $tmpV 'semnada'; New-Item -ItemType Directory -Path "$c\lib" -Force | Out-Null; Set-Content "$c\lib\a.dll" 'x'
+    $fc = Find-ArquivosVdd -Pasta $c -Arq 'x86'
+    Verifica 'VDD: pacote sem devcon/inf -> nulos (o instalador vira aviso)' ($null -eq $fc.Devcon -and $null -eq $fc.Inf)
+    Verifica 'VDD: pasta inexistente nao quebra' ($null -eq (Find-ArquivosVdd -Pasta ($tmpV + '\nao') -Arq 'x86').Inf)
+} finally { Remove-Item $tmpV -Recurse -Force -ErrorAction SilentlyContinue }
+Verifica 'VDD sem devcon/inf vira AVISO (nao throw) no instalador' ($instTxt -match "Aviso \(T 'i\.vdd_devcon_ausente'\)" -and $instTxt -notmatch "throw \(T 'i\.vdd_devcon_ausente'\)")
+Verifica 'VDD ja instalado e detectado por Test-VddInstalado e pula com OK' ($instTxt -match 'if \(Test-VddInstalado -Dispositivos' -and $instTxt -match "Ok \(T 'i\.vdd_ja'\)")
 
 # ---------------------------------------------------------------- 4. janelas em modo demo, 3 idiomas
 Write-Host '[4] Janelas em modo -Demo (pt, en, es) + prints' -ForegroundColor Cyan

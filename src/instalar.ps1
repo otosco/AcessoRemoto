@@ -453,20 +453,96 @@ function Show-SenhaAcesso {
     return $r
 }
 
+# ---- estado do Sunshine (sunshine_state.json): "sunshine.exe --creds" regrava o arquivo so com username/salt/password e
+# perde "root" (uniqueid do host + named_devices = pareamentos). Guardamos o root antes e devolvemos depois.
+function Get-RootEstadoSunshine {
+    param([string]$Arquivo)
+    try {
+        if (-not (Test-Path -LiteralPath $Arquivo)) { return $null }
+        $j = Get-Content -LiteralPath $Arquivo -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $j -and ($j.PSObject.Properties.Name -contains 'root') -and $null -ne $j.root) { return $j.root }
+    } catch { }
+    return $null
+}
+
+# Devolve o JSON novo com o root antigo de volta, ou $null quando nao ha o que fazer (sem root antigo, JSON novo
+# ilegivel ou que ja tem root).
+function Merge-RootEstadoSunshine {
+    param([string]$JsonNovo, $RootAntigo)
+    if ($null -eq $RootAntigo) { return $null }
+    try { $n = $JsonNovo | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $n -or $n -isnot [pscustomobject]) { return $null }
+    if (($n.PSObject.Properties.Name -contains 'root') -and $null -ne $n.root) { return $null }
+    $o = [ordered]@{ root = $RootAntigo }
+    foreach ($p in $n.PSObject.Properties) { if ($p.Name -ne 'root') { $o[$p.Name] = $p.Value } }
+    return ($o | ConvertTo-Json -Depth 20)
+}
+
+function Restore-RootEstadoSunshine {
+    param([string]$Arquivo, $RootAntigo)
+    try {
+        if ($null -eq $RootAntigo -or -not (Test-Path -LiteralPath $Arquivo)) { return $false }
+        $m = Merge-RootEstadoSunshine -JsonNovo (Get-Content -LiteralPath $Arquivo -Raw -Encoding UTF8) -RootAntigo $RootAntigo
+        if (-not $m) { return $false }
+        [IO.File]::WriteAllText($Arquivo, $m, (New-Object Text.UTF8Encoding($false)))
+        return $true
+    } catch { return $false }
+}
+
+# Dispositivo do monitor virtual ja presente? (HardwareID Root\MttVDD ou nome do driver; objetos de Get-PnpDevice)
+function Test-VddInstalado {
+    param($Dispositivos)
+    foreach ($d in @($Dispositivos)) {
+        if (-not $d) { continue }
+        foreach ($h in @($d.HardwareID)) { if ($h -and ([string]$h) -match '(?i)MttVDD') { return $true } }
+        foreach ($n in @($d.FriendlyName, $d.Name)) { if ($n -and ([string]$n) -match '(?i)Virtual Display Driver|MttVDD') { return $true } }
+    }
+    return $false
+}
+
+# Procura devcon.exe e MttVDD.inf, recursivamente, na pasta do pacote (o layout do release muda entre versoes).
+# Prefere a pasta da arquitetura pedida (ARM64 ou x86/x64); sem ela, o primeiro achado. Retorna @{Devcon; Inf} (FileInfo ou $null).
+function Find-ArquivosVdd {
+    param([string]$Pasta, [string]$Arq = 'x86')
+    $r = [pscustomobject]@{ Devcon = $null; Inf = $null }
+    if (-not $Pasta -or -not (Test-Path -LiteralPath $Pasta)) { return $r }
+    $padrao = if ($Arq -eq 'ARM64') { '(?i)[\\/]arm64[\\/]' } else { '(?i)[\\/](x86|x64|amd64)[\\/]' }
+    $pior = if ($Arq -eq 'ARM64') { $null } else { '(?i)[\\/]arm64[\\/]' }
+    $escolhe = {
+        param($lista)
+        $lista = @($lista)
+        $bom = @($lista | Where-Object { $_.FullName -match $padrao })
+        if ($bom.Count -gt 0) { return $bom[0] }
+        $ok = @($lista | Where-Object { -not $pior -or $_.FullName -notmatch $pior })
+        if ($ok.Count -gt 0) { return $ok[0] }
+        if ($lista.Count -gt 0) { return $lista[0] }
+        return $null
+    }
+    $r.Devcon = & $escolhe (Get-ChildItem -LiteralPath $Pasta -Recurse -Filter 'devcon.exe' -File -ErrorAction SilentlyContinue)
+    $r.Inf = & $escolhe (Get-ChildItem -LiteralPath $Pasta -Recurse -Filter 'MttVDD.inf' -File -ErrorAction SilentlyContinue)
+    return $r
+}
+
 # Aplica usuario+senha no Sunshine com "sunshine.exe --creds usuario senha" (servico parado durante a troca).
 # Nunca registra a senha. Retorna $true se o comando terminou com codigo 0.
 function Set-CredenciaisSunshine {
-    param([string]$Usuario, [string]$Senha)
+    param([string]$Usuario, [string]$Senha, [string]$ArquivoEstado = (Join-Path $Script:SunshineDir 'config\sunshine_state.json'))
     $exe = Join-Path $Script:SunshineDir 'sunshine.exe'
     if (-not (Test-Path $exe)) { throw (T 'i.sunshine_exe_ausente') }
     $svc = Get-Service -Name 'SunshineService' -ErrorAction SilentlyContinue
     $estavaRodando = ($svc -and $svc.Status -eq 'Running')
     if ($estavaRodando) { Stop-Service SunshineService -Force; Wait-Ui 2000 }
     try {
+        $rootAntigo = Get-RootEstadoSunshine -Arquivo $ArquivoEstado
+        if (Test-Path -LiteralPath $ArquivoEstado) { try { Copy-Item -LiteralPath $ArquivoEstado -Destination ($ArquivoEstado + '.bak') -Force } catch { } }
         # barras invertidas no fim da senha precisam ser dobradas dentro das aspas
         $s = $Senha -replace '(\\+)$', '$1$1'
         $r = Invoke-Nativo -Exe $exe -Argumentos ('--creds "{0}" "{1}"' -f $Usuario, $s) -TimeoutSeg 60
         Escrever-Log ("sunshine --creds -> codigo {0} (expirou: {1})" -f $r.Codigo, $r.Expirou) -SoLog
+        if ($null -ne $rootAntigo) {
+            $volt = Restore-RootEstadoSunshine -Arquivo $ArquivoEstado -RootAntigo $rootAntigo
+            Escrever-Log ("sunshine_state.json: root (identidade/pareamentos) devolvido: {0}" -f $volt) -SoLog
+        }
         return ((-not $r.Expirou) -and $r.Codigo -eq 0)
     } finally {
         if ($estavaRodando -or $svc) { Start-Service SunshineService -ErrorAction SilentlyContinue }
@@ -964,8 +1040,7 @@ try {
 # ---- 4. Monitor virtual (opcional, avancado) ----
 Etapa 4 $Script:TotalEtapas (T 'i.etapa4')
 try {
-    $vddJa = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\MttVDD' })
-    if ($vddJa.Count -gt 0) {
+    if (Test-VddInstalado -Dispositivos @(Get-PnpDevice -ErrorAction SilentlyContinue)) {
         Ok (T 'i.vdd_ja')
     } else {
         if (-not $querVdd) { Info (T 'i.vdd_pulado') }
@@ -984,43 +1059,45 @@ try {
                 $pkg = & $busca
             }
             if (-not $pkg) { throw (T 'i.vdd_pacote_ausente') }
-            $devcon = Get-ChildItem -Path $pkg.FullName -Recurse -Filter 'devcon.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-            $inf = Get-ChildItem -Path (Join-Path $pkg.FullName "SignedDrivers\$arq\VDD") -Filter 'MttVDD.inf' -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $devcon -or -not $inf) { throw (T 'i.vdd_devcon_ausente') }
+            $achados = Find-ArquivosVdd -Pasta $pkg.FullName -Arq $arq
+            $devcon = $achados.Devcon; $inf = $achados.Inf
+            Escrever-Log ("monitor virtual: pacote {0}; devcon={1}; inf={2}" -f $pkg.FullName, $(if ($devcon) { $devcon.FullName } else { '-' }), $(if ($inf) { $inf.FullName } else { '-' })) -SoLog
+            if (-not $devcon -or -not $inf) { Aviso (T 'i.vdd_devcon_ausente') }
+            if ($devcon -and $inf) {
+                $nomeGpu = if ($gpu -and $gpu.Nome) { $gpu.Nome } else { (Get-GpuReal).Nome }
+                $pastaVdd = 'C:\VirtualDisplayDriver'
+                New-Item -ItemType Directory -Path $pastaVdd -Force | Out-Null
+                $gx = [Security.SecurityElement]::Escape([string]$nomeGpu)
+                $xml = "<vdd_settings><monitors><count>1</count></monitors><gpu><friendlyname>$gx</friendlyname></gpu><global><g_refresh_rate>60</g_refresh_rate><g_refresh_rate>120</g_refresh_rate></global><resolutions><resolution><width>1920</width><height>1080</height><refresh_rate>60</refresh_rate></resolution><resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution></resolutions><options><CustomEdid>false</CustomEdid><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride><HardwareCursor>true</HardwareCursor><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><logging>false</logging><debuglogging>false</debuglogging></options></vdd_settings>"
+                [IO.File]::WriteAllText((Join-Path $pastaVdd 'vdd_settings.xml'), $xml, (New-Object Text.UTF8Encoding($false)))
+                $reg = 'HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver'
+                if (-not (Test-Path $reg)) { New-Item -Path $reg -Force | Out-Null }
+                Set-ItemProperty -Path $reg -Name 'VDDPATH' -Value $pastaVdd
 
-            $nomeGpu = if ($gpu -and $gpu.Nome) { $gpu.Nome } else { (Get-GpuReal).Nome }
-            $pastaVdd = 'C:\VirtualDisplayDriver'
-            New-Item -ItemType Directory -Path $pastaVdd -Force | Out-Null
-            $gx = [Security.SecurityElement]::Escape([string]$nomeGpu)
-            $xml = "<vdd_settings><monitors><count>1</count></monitors><gpu><friendlyname>$gx</friendlyname></gpu><global><g_refresh_rate>60</g_refresh_rate><g_refresh_rate>120</g_refresh_rate></global><resolutions><resolution><width>1920</width><height>1080</height><refresh_rate>60</refresh_rate></resolution><resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution></resolutions><options><CustomEdid>false</CustomEdid><PreventSpoof>false</PreventSpoof><EdidCeaOverride>false</EdidCeaOverride><HardwareCursor>true</HardwareCursor><SDR10bit>false</SDR10bit><HDRPlus>false</HDRPlus><logging>false</logging><debuglogging>false</debuglogging></options></vdd_settings>"
-            [IO.File]::WriteAllText((Join-Path $pastaVdd 'vdd_settings.xml'), $xml, (New-Object Text.UTF8Encoding($false)))
-            $reg = 'HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver'
-            if (-not (Test-Path $reg)) { New-Item -Path $reg -Force | Out-Null }
-            Set-ItemProperty -Path $reg -Name 'VDDPATH' -Value $pastaVdd
+                Info (T 'i.vdd_instalando')
+                $r = Invoke-Nativo -Exe $devcon.FullName -Argumentos ('install "' + $inf.FullName + '" Root\MttVDD') -TimeoutSeg 180
+                Escrever-Log ("devcon -> {0}: {1}" -f $r.Codigo, ($r.Saida -join ' | ')) -SoLog
+                Wait-Ui 5000
 
-            Info (T 'i.vdd_instalando')
-            $r = Invoke-Nativo -Exe $devcon.FullName -Argumentos ('install "' + $inf.FullName + '" Root\MttVDD') -TimeoutSeg 180
-            Escrever-Log ("devcon -> {0}: {1}" -f $r.Codigo, ($r.Saida -join ' | ')) -SoLog
-            Wait-Ui 5000
-
-            # Protecao contra o erro 43 na GPU real apos instalar o driver virtual.
-            $gpus = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object {
-                $_.FriendlyName -notmatch 'Virtual|Basic|Parsec|MttVDD|Indirect' -and $_.InstanceId -notlike 'ROOT\*' })
-            $ruins = @($gpus | Where-Object { $c = Get-ProblemCode $_.InstanceId; ($null -ne $c) -and ($c -ne 0) })
-            foreach ($g in $ruins) {
-                Info (T 'i.vdd_gpu_erro' $g.FriendlyName (Get-ProblemCode $g.InstanceId))
-                $null = Invoke-Nativo -Exe 'pnputil.exe' -Argumentos ('/restart-device "' + $g.InstanceId + '"') -TimeoutSeg 60
-            }
-            if ($ruins.Count -gt 0) { Wait-Ui 5000 }
-            $aindaRuins = @($gpus | Where-Object { $c = Get-ProblemCode $_.InstanceId; ($null -ne $c) -and ($c -ne 0) })
-            if ($aindaRuins.Count -gt 0) {
-                $vdd = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\MttVDD' })
-                foreach ($d in $vdd) { $null = Invoke-Nativo -Exe 'pnputil.exe' -Argumentos ('/remove-device "' + $d.InstanceId + '"') -TimeoutSeg 60 }
-                Falha (T 'i.vdd_removido_protecao')
-            } else {
-                if ($ruins.Count -gt 0) { Ok (T 'i.vdd_gpu_ok') }
-                if (@(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }).Count -gt 0) { Ok (T 'i.vdd_instalado') }
-                else { Aviso (T 'i.vdd_nao_apareceu') }
+                # Protecao contra o erro 43 na GPU real apos instalar o driver virtual.
+                $gpus = @(Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object {
+                    $_.FriendlyName -notmatch 'Virtual|Basic|Parsec|MttVDD|Indirect' -and $_.InstanceId -notlike 'ROOT\*' })
+                $ruins = @($gpus | Where-Object { $c = Get-ProblemCode $_.InstanceId; ($null -ne $c) -and ($c -ne 0) })
+                foreach ($g in $ruins) {
+                    Info (T 'i.vdd_gpu_erro' $g.FriendlyName (Get-ProblemCode $g.InstanceId))
+                    $null = Invoke-Nativo -Exe 'pnputil.exe' -Argumentos ('/restart-device "' + $g.InstanceId + '"') -TimeoutSeg 60
+                }
+                if ($ruins.Count -gt 0) { Wait-Ui 5000 }
+                $aindaRuins = @($gpus | Where-Object { $c = Get-ProblemCode $_.InstanceId; ($null -ne $c) -and ($c -ne 0) })
+                if ($aindaRuins.Count -gt 0) {
+                    $vdd = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\MttVDD' })
+                    foreach ($d in $vdd) { $null = Invoke-Nativo -Exe 'pnputil.exe' -Argumentos ('/remove-device "' + $d.InstanceId + '"') -TimeoutSeg 60 }
+                    Falha (T 'i.vdd_removido_protecao')
+                } else {
+                    if ($ruins.Count -gt 0) { Ok (T 'i.vdd_gpu_ok') }
+                    if (@(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'Root\MttVDD' }).Count -gt 0) { Ok (T 'i.vdd_instalado') }
+                    else { Aviso (T 'i.vdd_nao_apareceu') }
+                }
             }
         }
     }

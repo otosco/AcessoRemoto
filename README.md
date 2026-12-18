@@ -140,6 +140,7 @@ Done: on the phone, tap the PC to connect. You only do this once per device.
 | "Wrong password" | Check the access password **of the other PC**. If forgotten, open Connect on that PC and use **Change access password**. |
 | "I could not reach…" | The other PC is off, offline or has Tailscale disconnected (icon near the clock). |
 | The PC shows as online but will not connect | Its Sunshine did not answer. On the other PC: run the Acesso Remoto installer again (it opens the firewall for Tailscale and restarts Sunshine). If it has an antivirus with its own firewall, allow Sunshine there. |
+| The pairing request never shows up / "unexpected PC" (`Found unexpected PC`) | It happens when the other PC changed identity (for example Sunshine was reinstalled, or the password was changed with an old version) and Moonlight still keeps its old entry. From v1.3.2 on, **Connect fixes it by itself**: it detects this, removes only that PC from Moonlight's list and pairs again. Manual plan B: open Moonlight, right-click the PC and choose **Delete PC**; then connect again with Connect. |
 | Choppy picture | In Moonlight, ⚙ → lower the **bitrate** (e.g. 10–20 Mbps) or the resolution. |
 | Black screen with the monitor off | Run the installer again, tick **Virtual monitor** (advanced) and install. |
 | Installer window does not appear | Run `Instalar.bat -SemJanela` (from the zip) to see the console version; the log is at `C:\ProgramData\AcessoRemoto\instalar.log`. |
