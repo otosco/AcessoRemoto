@@ -8,7 +8,7 @@ public class ArTrustAll : ICertificatePolicy { public bool CheckValidationResult
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 function Sair($m) { [void][Microsoft.VisualBasic.Interaction]::MsgBox($m, 'OkOnly', 'Enviar PIN'); exit }
 
-$hostAlvo = [Microsoft.VisualBasic.Interaction]::InputBox("Nome ou IP Tailscale do PC que voce quer controlar (ex.: desktop-3k4fa4r ou 100.x.x.x):", 'Enviar PIN - 1/3', '')
+$hostAlvo = [Microsoft.VisualBasic.Interaction]::InputBox("Nome ou IP Tailscale do PC que voce quer controlar (ex.: nome-do-pc ou 100.x.x.x):", 'Enviar PIN - 1/3', '')
 if (-not $hostAlvo) { exit }
 $pin = [Microsoft.VisualBasic.Interaction]::InputBox("PIN de 4 digitos que o Moonlight esta mostrando (deixe a janela do Moonlight aberta):", 'Enviar PIN - 2/3', '')
 if ($pin -notmatch '^\d{4}$') { Sair 'O PIN precisa ter 4 digitos.' }

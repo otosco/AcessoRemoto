@@ -411,10 +411,20 @@ try {
         if ($MonitorVirtual) { $quer = $true }
         elseif ($SemMonitorVirtual) { $quer = $false }
         else {
-            Write-Host '    O monitor virtual permite usar este PC remotamente mesmo sem monitor ligado' -ForegroundColor Gray
-            Write-Host '    (ou com o monitor desligado). Instalar agora? [S/N] ' -ForegroundColor Gray -NoNewline
-            try { $resp = Read-Host } catch { $resp = 'N' }
-            $quer = ($resp -match '^\s*[sSyY]')
+            try {
+                Add-Type -AssemblyName System.Windows.Forms
+                $dono = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; WindowState = 'Minimized' }
+                $dono.Show(); $dono.Hide()
+                $resp = [System.Windows.Forms.MessageBox]::Show($dono,
+                    "Instalar o monitor virtual?`n`nSó é necessário se você for acessar este PC com o monitor desligado ou sem monitor.`nSe o monitor fica sempre ligado, escolha Não.",
+                    'Acesso Remoto - monitor virtual', 'YesNo', 'Question', 'Button2')
+                $dono.Dispose()
+                $quer = ($resp -eq 'Yes')
+            } catch {
+                Write-Host '    Instalar o monitor virtual (so para usar o PC com monitor desligado)? [S/N] ' -ForegroundColor Gray -NoNewline
+                try { $r = Read-Host } catch { $r = 'N' }
+                $quer = ($r -match '^\s*[sSyY]')
+            }
         }
         if (-not $quer) { Info 'Monitor virtual pulado.' }
         else {

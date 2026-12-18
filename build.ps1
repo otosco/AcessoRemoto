@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 # Gera dist\AcessoRemoto-Setup.exe (IExpress nativo) e dist\AcessoRemoto.zip
 $ErrorActionPreference = 'Stop'
 $raiz = $PSScriptRoot
@@ -23,7 +23,7 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('ar_zip_' + [guid]::NewGuid().ToStr
 $pasta = Join-Path $tmp 'AcessoRemoto'
 New-Item -ItemType Directory -Path $pasta -Force | Out-Null
 Copy-Item (Join-Path $src '*') $pasta -Recurse -Force
-Copy-Item (Join-Path $raiz 'LEIAME.md') $pasta -Force -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $raiz 'README.md') $pasta -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path $pasta -DestinationPath $zip -Force
 Remove-Item $tmp -Recurse -Force
 
