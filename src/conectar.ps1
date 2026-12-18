@@ -4,7 +4,7 @@
   Mostra tambem os dados deste PC (nome/IP Tailscale), troca de senha de acesso e aviso de versao nova.
   Parametros:
     -Idioma pt|en|es     forca o idioma (padrao: o do Windows; tambem ACESSOREMOTO_LANG)
-    -Demo                monta a janela com dados ficticios, sem tocar na rede
+    -Demo [parear]       monta a janela (ou, com "parear", o dialogo Parear celular) com dados ficticios, sem tocar na rede
     -Captura <arquivo>   com -Demo: grava a janela num PNG e sai
     -TesteSemJanela      monta o formulario e descarta (teste)
     -SomenteFuncoes      so carrega as funcoes (teste)
@@ -12,6 +12,7 @@
 param(
     [string]$Idioma = '',
     [switch]$Demo,
+    [Parameter(Position = 0)][string]$Tela = '',
     [string]$Captura = '',
     [switch]$TesteSemJanela,
     [switch]$SomenteFuncoes
@@ -515,6 +516,424 @@ function Invoke-Pareamento {
     } finally { Stop-ParMoonlight $par }
 }
 
+# ------------------------------------------------------------ QR code (so para mostrar o IP)
+# Codificador minimo: modo byte, versoes 1 a 3 (ate 42 bytes), correcao de erro M, mascara pela penalidade.
+function Enable-QrCodigo {
+    if ('AcessoRemotoQr' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+public class AcessoRemotoQr {
+    static readonly int[] DadosCw = { 0, 16, 28, 44 };   // codewords de dados (nivel M, 1 bloco)
+    static readonly int[] EccCw   = { 0, 10, 16, 26 };   // codewords de correcao
+
+    static int Mul(int x, int y) {
+        int z = 0;
+        for (int i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >> 7) * 0x11D); z ^= ((y >> i) & 1) * x; }
+        return z;
+    }
+    static byte[] Ecc(byte[] dados, int grau) {
+        byte[] g = new byte[grau]; g[grau - 1] = 1;
+        int raiz = 1;
+        for (int i = 0; i < grau; i++) {
+            for (int j = 0; j < grau; j++) { g[j] = (byte)Mul(g[j], raiz); if (j + 1 < grau) g[j] ^= g[j + 1]; }
+            raiz = Mul(raiz, 2);
+        }
+        byte[] r = new byte[grau];
+        foreach (byte b in dados) {
+            int f = b ^ r[0];
+            Array.Copy(r, 1, r, 0, grau - 1); r[grau - 1] = 0;
+            for (int i = 0; i < grau; i++) r[i] ^= (byte)Mul(g[i], f);
+        }
+        return r;
+    }
+    static void Anexar(byte[] d, ref int nb, int val, int len) {
+        for (int i = len - 1; i >= 0; i--) {
+            if (((val >> i) & 1) != 0) d[nb >> 3] |= (byte)(0x80 >> (nb & 7));
+            nb++;
+        }
+    }
+
+    int tam; bool[,] m; bool[,] fn;
+    void Set(int x, int y, bool v) { m[y, x] = v; fn[y, x] = true; }
+
+    void FormatoBits(int mascara) {
+        int dados = mascara;   // nivel M = 00
+        int rem = dados;
+        for (int i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+        int bits = ((dados << 10) | rem) ^ 0x5412;
+        for (int i = 0; i <= 5; i++) Set(8, i, ((bits >> i) & 1) != 0);
+        Set(8, 7, ((bits >> 6) & 1) != 0); Set(8, 8, ((bits >> 7) & 1) != 0); Set(7, 8, ((bits >> 8) & 1) != 0);
+        for (int i = 9; i < 15; i++) Set(14 - i, 8, ((bits >> i) & 1) != 0);
+        for (int i = 0; i < 8; i++) Set(tam - 1 - i, 8, ((bits >> i) & 1) != 0);
+        for (int i = 8; i < 15; i++) Set(8, tam - 15 + i, ((bits >> i) & 1) != 0);
+        Set(8, tam - 8, true);
+    }
+    void Finder(int cx, int cy) {
+        for (int dy = -4; dy <= 4; dy++) for (int dx = -4; dx <= 4; dx++) {
+            int d = Math.Max(Math.Abs(dx), Math.Abs(dy)); int x = cx + dx, y = cy + dy;
+            if (x >= 0 && x < tam && y >= 0 && y < tam) Set(x, y, d != 2 && d != 4);
+        }
+    }
+    void Funcoes(int v) {
+        for (int i = 0; i < tam; i++) { Set(6, i, i % 2 == 0); Set(i, 6, i % 2 == 0); }
+        Finder(3, 3); Finder(tam - 4, 3); Finder(3, tam - 4);
+        if (v >= 2) {
+            int c = tam - 7;
+            for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++)
+                Set(c + dx, c + dy, Math.Max(Math.Abs(dx), Math.Abs(dy)) != 1);
+        }
+        FormatoBits(0);
+    }
+    void Posicionar(byte[] cw) {
+        int i = 0;
+        for (int dir = tam - 1; dir >= 1; dir -= 2) {
+            if (dir == 6) dir = 5;
+            for (int vert = 0; vert < tam; vert++) for (int j = 0; j < 2; j++) {
+                int x = dir - j; bool sobe = ((dir + 1) & 2) == 0; int y = sobe ? tam - 1 - vert : vert;
+                if (!fn[y, x] && i < cw.Length * 8) { m[y, x] = ((cw[i >> 3] >> (7 - (i & 7))) & 1) != 0; i++; }
+            }
+        }
+    }
+    void Mascara(int k) {
+        for (int y = 0; y < tam; y++) for (int x = 0; x < tam; x++) {
+            bool inv;
+            switch (k) {
+                case 0: inv = (x + y) % 2 == 0; break;
+                case 1: inv = y % 2 == 0; break;
+                case 2: inv = x % 3 == 0; break;
+                case 3: inv = (x + y) % 3 == 0; break;
+                case 4: inv = (x / 3 + y / 2) % 2 == 0; break;
+                case 5: inv = x * y % 2 + x * y % 3 == 0; break;
+                case 6: inv = (x * y % 2 + x * y % 3) % 2 == 0; break;
+                default: inv = ((x + y) % 2 + x * y % 3) % 2 == 0; break;
+            }
+            if (inv && !fn[y, x]) m[y, x] = !m[y, x];
+        }
+    }
+    bool Cel(bool linha, int a, int b) { return linha ? m[a, b] : m[b, a]; }
+    int Penalidade() {
+        int p = 0;
+        for (int t = 0; t < 2; t++) {
+            bool linha = (t == 0);
+            for (int a = 0; a < tam; a++) {
+                int run = 1;
+                for (int b = 1; b < tam; b++) {
+                    if (Cel(linha, a, b) == Cel(linha, a, b - 1)) { run++; if (run == 5) p += 3; else if (run > 5) p++; }
+                    else run = 1;
+                }
+                for (int b = 0; b + 11 <= tam; b++) {
+                    bool ok1 = true, ok2 = true;
+                    int[] p1 = { 1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0 };
+                    int[] p2 = { 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1 };
+                    for (int k = 0; k < 11; k++) {
+                        int v = Cel(linha, a, b + k) ? 1 : 0;
+                        if (v != p1[k]) ok1 = false;
+                        if (v != p2[k]) ok2 = false;
+                    }
+                    if (ok1) p += 40;
+                    if (ok2) p += 40;
+                }
+            }
+        }
+        for (int y = 0; y < tam - 1; y++) for (int x = 0; x < tam - 1; x++) {
+            bool c = m[y, x];
+            if (c == m[y, x + 1] && c == m[y + 1, x] && c == m[y + 1, x + 1]) p += 3;
+        }
+        int escuros = 0;
+        for (int y = 0; y < tam; y++) for (int x = 0; x < tam; x++) if (m[y, x]) escuros++;
+        int total = tam * tam;
+        int kk = (Math.Abs(escuros * 20 - total * 10) + total - 1) / total - 1;
+        p += kk * 10;
+        return p;
+    }
+
+    public static bool[,] Codificar(string texto) {
+        byte[] b = Encoding.UTF8.GetBytes(texto);
+        int v = 0;
+        for (int i = 1; i <= 3; i++) if (b.Length <= (8 * DadosCw[i] - 12) / 8) { v = i; break; }
+        if (v == 0) throw new ArgumentException("Texto longo demais para o QR (maximo 42 bytes).");
+        byte[] dados = new byte[DadosCw[v]];
+        int nb = 0;
+        Anexar(dados, ref nb, 4, 4); Anexar(dados, ref nb, b.Length, 8);
+        foreach (byte x in b) Anexar(dados, ref nb, x, 8);
+        int cap = 8 * DadosCw[v];
+        nb += Math.Min(4, cap - nb);
+        nb = (nb + 7) / 8 * 8;
+        for (int pad = 0xEC; nb < cap; pad ^= 0xEC ^ 0x11) Anexar(dados, ref nb, pad, 8);
+        byte[] ecc = Ecc(dados, EccCw[v]);
+        byte[] todos = new byte[dados.Length + ecc.Length];
+        Array.Copy(dados, 0, todos, 0, dados.Length); Array.Copy(ecc, 0, todos, dados.Length, ecc.Length);
+
+        AcessoRemotoQr q = new AcessoRemotoQr();
+        q.tam = 17 + 4 * v; q.m = new bool[q.tam, q.tam]; q.fn = new bool[q.tam, q.tam];
+        q.Funcoes(v);
+        q.Posicionar(todos);
+        int melhor = -1, melhorPen = int.MaxValue;
+        for (int k = 0; k < 8; k++) {
+            q.Mascara(k); q.FormatoBits(k);
+            int pen = q.Penalidade();
+            if (pen < melhorPen) { melhor = k; melhorPen = pen; }
+            q.Mascara(k);   // desfaz
+        }
+        q.Mascara(melhor); q.FormatoBits(melhor);
+        return q.m;
+    }
+}
+'@
+}
+
+# Bitmap do QR (modulos quadrados, borda branca de 4 modulos), no maior tamanho inteiro que cabe em $Lado.
+function New-QrBitmap {
+    param([string]$Texto, [int]$Lado = 148)
+    Enable-QrCodigo
+    $mx = [AcessoRemotoQr]::Codificar($Texto)
+    $n = $mx.GetLength(0)
+    $esc = [Math]::Max(1, [Math]::Floor($Lado / ($n + 8)))
+    $px = ($n + 8) * $esc
+    $bmp = New-Object Drawing.Bitmap($px, $px)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.Clear([Drawing.Color]::White)
+        for ($y = 0; $y -lt $n; $y++) {
+            for ($x = 0; $x -lt $n; $x++) {
+                if ($mx[$y, $x]) { $g.FillRectangle([Drawing.Brushes]::Black, (($x + 4) * $esc), (($y + 4) * $esc), $esc, $esc) }
+            }
+        }
+    } finally { $g.Dispose() }
+    return $bmp
+}
+
+# ------------------------------------------------------------ parear celular / tablet
+# Pedidos que NAO vieram deste PC (o celular): descarta o proprio PC (IP local ou loopback).
+function Get-CandidatosCelular {
+    param($Pedidos, [string[]]$MeusIps)
+    $meus = @($MeusIps | Where-Object { $_ } | ForEach-Object { ConvertTo-IpSimples $_ }) + @('127.0.0.1', '::1')
+    return @(@($Pedidos) | Where-Object { $_ } | Where-Object { $meus -notcontains (ConvertTo-IpSimples ([string]$_.address)) })
+}
+
+# Estado: nenhum | um | varios
+function Select-PedidoCelular {
+    param($Pedidos, [string[]]$MeusIps)
+    $c = @(Get-CandidatosCelular -Pedidos $Pedidos -MeusIps $MeusIps)
+    $estado = if ($c.Count -eq 0) { 'nenhum' } elseif ($c.Count -eq 1) { 'um' } else { 'varios' }
+    return [pscustomobject]@{ Estado = $estado; Pedido = $(if ($c.Count -eq 1) { $c[0] } else { $null }); Candidatos = $c }
+}
+
+function Show-EscolhaCelular {
+    # Mostra a lista de pedidos (nome + endereco). Retorna o pedido escolhido ou $null.
+    param($Candidatos)
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = (T 'c.pc_escolha_titulo')
+    $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.ClientSize = New-Object Drawing.Size(420, 250); $f.Font = New-Object Drawing.Font('Segoe UI', 10); $f.TopMost = $true
+    $l = New-Object System.Windows.Forms.Label; $l.Text = (T 'c.pc_escolha_intro'); $l.SetBounds(16, 12, 388, 44)
+    $lb = New-Object System.Windows.Forms.ListBox; $lb.SetBounds(16, 60, 388, 130)
+    foreach ($c in $Candidatos) {
+        $nome = if ($c.name) { [string]$c.name } else { T 'c.pc_celular_padrao' }
+        [void]$lb.Items.Add((T 'c.pc_escolha_item' $nome (ConvertTo-IpSimples ([string]$c.address))))
+    }
+    $lb.SelectedIndex = 0
+    $ok = New-Object System.Windows.Forms.Button; $ok.Text = (T 'c.pc_btn_parear'); $ok.SetBounds(228, 202, 84, 32); $ok.DialogResult = 'OK'
+    $ca = New-Object System.Windows.Forms.Button; $ca.Text = (T 'g.cancelar'); $ca.SetBounds(320, 202, 84, 32); $ca.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($l, $lb, $ok, $ca)); $f.AcceptButton = $ok; $f.CancelButton = $ca
+    $d = $f.ShowDialog()
+    $idx = $lb.SelectedIndex
+    $f.Dispose()
+    if ($d -eq 'OK' -and $idx -ge 0) { return @($Candidatos)[$idx] }
+    return $null
+}
+
+# Pareia um celular/tablet com o Sunshine de $HostAlvo usando o PIN que o celular mostrou.
+# Retorna @{Ok; Erro}. Erro vazio = o usuario cancelou.
+function Invoke-ParearCelular {
+    param([string]$HostAlvo, [string]$Pin, [scriptblock]$Status, [string[]]$HostsSenha = @(),
+          [scriptblock]$Escolher = { param($c) @($c)[0] }, [int]$EsperaSeg = 20)
+    $falha = { param($m) Write-LogConectar ("FALHA (celular): " + $m); [pscustomobject]@{ Ok = $false; Erro = $m } }
+    Write-LogConectar ("=== parear celular em {0} (inicio)" -f $HostAlvo)
+
+    # 1) senha: a lembrada (deste host ou do alias) ou a digitada
+    $cred = $null; $lembrada = $false; $chaveLembrada = $HostAlvo
+    foreach ($h in (@($HostAlvo) + @($HostsSenha))) {
+        if (-not $h) { continue }
+        $cred = Get-SenhaLembrada -HostAlvo $h
+        if ($cred) { $lembrada = $true; $chaveLembrada = $h; break }
+    }
+    Write-LogConectar ("senha lembrada: {0}" -f $lembrada)
+    $aviso = ''; $g = $null
+    for ($t = 0; $t -lt 4; $t++) {
+        if (-not $cred) {
+            $cred = Show-Credenciais -HostAlvo $HostAlvo -Aviso $aviso
+            if ($null -eq $cred) { return [pscustomobject]@{ Ok = $false; Erro = '' } }
+            $lembrada = $false
+        }
+        & $Status (T 'c.p_verificando_senha')
+        $g = Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha
+        Write-LogConectar ("verificacao da senha: usuario={0} estado={1} {2}" -f $cred.Usuario, $g.Estado, $g.Detalhe)
+        if ($g.Estado -eq 'senha') {
+            if ($lembrada) { Remove-SenhaLembrada -HostAlvo $chaveLembrada }
+            $aviso = (T 'c.p_senha_incorreta_tente'); $cred = $null; continue
+        }
+        break
+    }
+    if (-not $cred) { return (& $falha (T 'c.p_senha_incorreta')) }
+    if ($g.Estado -eq 'erro') { return (& $falha (T 'c.p_sem_painel' $HostAlvo $Script:PortaPainel $g.Detalhe)) }
+
+    # 2) espera o pedido do celular (ate $EsperaSeg s)
+    & $Status (T 'c.pc_aguardando')
+    $meus = Get-MeusIps
+    $limite = (Get-Date).AddSeconds($EsperaSeg)
+    $sel = $null; $n = 0; $semLista = ($g.Estado -eq 'semlista')
+    while (-not $semLista) {
+        if ($g.Estado -eq 'ok') {
+            $sel = Select-PedidoCelular -Pedidos $g.Pedidos -MeusIps $meus
+            Write-LogConectar ("polling {0}: pedidos={1} candidatos={2}" -f $n, @($g.Pedidos).Count, @($sel.Candidatos).Count)
+            if ($sel.Estado -ne 'nenhum') { break }
+        }
+        if ((Get-Date) -gt $limite) { return (& $falha (T 'c.pc_nenhum_pedido')) }
+        Wait-ComDoEvents 1000
+        $n++
+        $g = Get-PedidosPin -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha
+        if ($g.Estado -eq 'senha') { Remove-SenhaLembrada -HostAlvo $chaveLembrada; return (& $falha (T 'c.p_senha_incorreta')) }
+        if ($g.Estado -eq 'semlista') { $semLista = $true }
+    }
+
+    # 3) escolhe o pedido e envia o PIN
+    $alvo = $null
+    if (-not $semLista) {
+        $alvo = if ($sel.Estado -eq 'um') { $sel.Pedido } else { & $Escolher $sel.Candidatos }
+        if (-not $alvo) { return [pscustomobject]@{ Ok = $false; Erro = '' } }
+    }
+    $nome = if ($alvo -and $alvo.name) { [string]$alvo.name } else { T 'c.pc_celular_padrao' }
+    $idPedido = if ($alvo) { [string]$alvo.id } else { '' }
+    & $Status (T 'c.p_enviando')
+    $r = Send-PinSunshine -HostAlvo $HostAlvo -Pin $Pin -Usuario $cred.Usuario -Senha $cred.Senha -NomeMicro $nome -PairingId $idPedido
+    if (-not $r.Ok) {
+        if ($r.Senha) { Remove-SenhaLembrada -HostAlvo $chaveLembrada; return (& $falha (T 'c.p_senha_incorreta')) }
+        return (& $falha $r.Erro)
+    }
+    if ($cred.Lembrar -and -not $lembrada) { [void](Save-SenhaLembrada -HostAlvo $HostAlvo -Usuario $cred.Usuario -Senha $cred.Senha) }
+    Write-LogConectar 'celular pareado'
+    return [pscustomobject]@{ Ok = $true; Erro = '' }
+}
+
+# Lista de PCs do dialogo: "Este PC" primeiro, depois os peers (online primeiro, ordem do Tailscale).
+function Get-PcsParaCelular {
+    param($Ts)
+    $l = @()
+    $nomeEste = if ($Ts.NomeEsteMicro) { [string]$Ts.NomeEsteMicro } else { '' }
+    $ipEste = if ($Ts.IpEsteMicro) { [string]$Ts.IpEsteMicro } else { '' }
+    $txt = if ($nomeEste -and $ipEste) { T 'c.pc_este' $nomeEste $ipEste } else { T 'c.grp_este_pc' }
+    $l += [pscustomobject]@{ Texto = $txt; HostAlvo = '127.0.0.1'; Ip = $ipEste; EsteMicro = $true; Alias = @($ipEste) }
+    foreach ($p in $Ts.Peers) {
+        $ip = if ($p.IP) { [string]$p.IP } else { [string]$p.Valor }
+        $l += [pscustomobject]@{ Texto = [string]$p.Texto; HostAlvo = [string]$p.Valor; Ip = $ip; EsteMicro = $false; Alias = @() }
+    }
+    return $l
+}
+
+function Update-IpParear {
+    $u = $Script:UP
+    $pc = $Script:ParPcs[[Math]::Max(0, $u.Combo.SelectedIndex)]
+    if ($pc.Ip) {
+        $u.Ip.Text = $pc.Ip; $u.Copiar.Enabled = $true
+        try { $novo = New-QrBitmap -Texto $pc.Ip -Lado 148 } catch { $novo = $null }
+    } else {
+        $u.Ip.Text = (T 'c.pc_ip_indisp'); $u.Copiar.Enabled = $false; $novo = $null
+    }
+    $velho = $u.Qr.Image; $u.Qr.Image = $novo
+    if ($velho) { $velho.Dispose() }
+    $u.Copiar.Text = (T 'g.copiar')
+}
+
+function Set-StatusParear {
+    param([string]$Texto, [string]$Tipo = 'info')
+    $cor = switch ($Tipo) { 'erro' { [Drawing.Color]::FromArgb(190, 30, 45) } 'ok' { [Drawing.Color]::FromArgb(20, 130, 60) } default { [Drawing.Color]::FromArgb(60, 60, 60) } }
+    $Script:UP.Status.ForeColor = $cor; $Script:UP.Status.Text = $Texto
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+function Invoke-ParearCelularUI {
+    $u = $Script:UP
+    $pin = $u.Pin.Text.Trim()
+    if ($pin -notmatch '^\d{4}$') { Set-StatusParear (T 'c.pc_pin_invalido') 'erro'; $u.Pin.Focus() | Out-Null; return }
+    $pc = $Script:ParPcs[[Math]::Max(0, $u.Combo.SelectedIndex)]
+    $u.Parear.Enabled = $false; $u.Combo.Enabled = $false
+    try {
+        $r = Invoke-ParearCelular -HostAlvo $pc.HostAlvo -Pin $pin -HostsSenha $pc.Alias `
+            -Status { param($m) Set-StatusParear $m } -Escolher { param($c) Show-EscolhaCelular $c }
+        if ($r.Ok) { Set-StatusParear (T 'c.pc_ok') 'ok'; $u.Pin.Text = '' }
+        elseif (-not $r.Erro) { Set-StatusParear (T 'c.cancelado') 'erro' }
+        else { Set-StatusParear (T 'c.nao_pareou' $r.Erro (Get-ArqLogConectar)) 'erro' }
+    } catch {
+        Write-LogConectar ("erro inesperado (celular): " + $_.Exception.Message)
+        Set-StatusParear ((T 'c.erro_inesperado') + ' ' + $_.Exception.Message) 'erro'
+    } finally { $u.Parear.Enabled = $true; $u.Combo.Enabled = $true }
+}
+
+function New-JanelaParearCelular {
+    param($Ts)
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $azul = [Drawing.Color]::FromArgb(31, 111, 235)
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = (T 'c.pc_titulo')
+    $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.ClientSize = New-Object Drawing.Size(520, 560); $f.Font = New-Object Drawing.Font('Segoe UI', 10)
+    $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
+
+    $passos = New-Object System.Windows.Forms.Label; $passos.Text = (T 'c.pc_passos'); $passos.SetBounds(24, 14, 472, 122)
+    $lp = New-Object System.Windows.Forms.Label; $lp.Text = (T 'c.pc_lbl_pc'); $lp.SetBounds(24, 142, 472, 22)
+    $cb = New-Object System.Windows.Forms.ComboBox; $cb.DropDownStyle = 'DropDownList'; $cb.SetBounds(24, 166, 472, 28)
+
+    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'c.pc_grp_ip'); $gb.SetBounds(24, 206, 472, 176)
+    $lip = New-Object System.Windows.Forms.Label; $lip.SetBounds(14, 34, 280, 44)
+    $lip.Font = New-Object Drawing.Font('Segoe UI Semibold', 20); $lip.ForeColor = $azul
+    $btCop = New-Object System.Windows.Forms.Button; $btCop.Text = (T 'g.copiar'); $btCop.SetBounds(14, 90, 130, 30); $btCop.FlatStyle = 'System'
+    $dicaIp = New-Object System.Windows.Forms.Label; $dicaIp.Text = (T 'c.pc_dica_ip'); $dicaIp.ForeColor = [Drawing.Color]::Gray
+    $dicaIp.Font = New-Object Drawing.Font('Segoe UI', 8.5); $dicaIp.SetBounds(14, 128, 280, 40)
+    $qr = New-Object System.Windows.Forms.PictureBox; $qr.SetBounds(306, 18, 154, 154); $qr.SizeMode = 'CenterImage'; $qr.BackColor = [Drawing.Color]::White
+    $gb.Controls.AddRange(@($lip, $btCop, $dicaIp, $qr))
+
+    $lpin = New-Object System.Windows.Forms.Label; $lpin.Text = (T 'c.pc_lbl_pin'); $lpin.SetBounds(24, 396, 472, 22)
+    $tp = New-Object System.Windows.Forms.TextBox; $tp.SetBounds(24, 422, 130, 40); $tp.MaxLength = 4
+    $tp.Font = New-Object Drawing.Font('Segoe UI Semibold', 18); $tp.TextAlign = 'Center'
+    $btPar = New-Object System.Windows.Forms.Button; $btPar.Text = (T 'c.pc_btn_parear'); $btPar.SetBounds(168, 420, 328, 44)
+    $btPar.FlatStyle = 'Flat'; $btPar.BackColor = $azul; $btPar.ForeColor = 'White'; $btPar.FlatAppearance.BorderSize = 0
+    $btPar.Font = New-Object Drawing.Font('Segoe UI Semibold', 12); $btPar.Cursor = 'Hand'
+    $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 474, 472, 40); $st.ForeColor = [Drawing.Color]::FromArgb(60, 60, 60)
+    $btFechar = New-Object System.Windows.Forms.Button; $btFechar.Text = (T 'g.fechar'); $btFechar.SetBounds(396, 518, 100, 32); $btFechar.FlatStyle = 'System'
+    $btFechar.DialogResult = 'Cancel'
+    $f.Controls.AddRange(@($passos, $lp, $cb, $gb, $lpin, $tp, $btPar, $st, $btFechar))
+    $f.AcceptButton = $btPar; $f.CancelButton = $btFechar
+
+    $Script:ParPcs = @(Get-PcsParaCelular -Ts $Ts)
+    foreach ($p in $Script:ParPcs) { [void]$cb.Items.Add($p.Texto) }
+    $cb.SelectedIndex = 0
+    $Script:UP = @{ Form = $f; Combo = $cb; Ip = $lip; Copiar = $btCop; Qr = $qr; Pin = $tp; Parear = $btPar; Status = $st }
+
+    $tp.Add_KeyPress({ param($s, $e) if (-not [char]::IsControl($e.KeyChar) -and -not [char]::IsDigit($e.KeyChar)) { $e.Handled = $true } })
+    $cb.Add_SelectedIndexChanged({ Update-IpParear })
+    $btCop.Add_Click({
+        $ip = [string]$Script:UP.Ip.Text
+        try { [System.Windows.Forms.Clipboard]::SetText($ip) } catch { try { $ip | & "$env:SystemRoot\System32\clip.exe" } catch { return } }
+        $Script:UP.Copiar.Text = (T 'g.copiado')
+    })
+    $btPar.Add_Click({ Invoke-ParearCelularUI })
+    $f.Add_FormClosed({ try { if ($Script:UP.Qr.Image) { $Script:UP.Qr.Image.Dispose() } } catch { } })
+    Update-IpParear
+    return $f
+}
+
+function Show-ParearCelular {
+    if ($Script:ModoDemo) { return }
+    $ts = Get-TailscaleStatus
+    $f = New-JanelaParearCelular -Ts $ts
+    if ($ts.Estado -ne 'Running') { Set-StatusParear (T 'c.ts_desconectado') 'erro' }
+    [void]$f.ShowDialog($Script:UI.Form)
+    $f.Dispose()
+}
+
 # ------------------------------------------------------------ janela
 function New-JanelaConectar {
     Add-Type -AssemblyName System.Windows.Forms
@@ -530,7 +949,7 @@ function New-JanelaConectar {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = (T 'c.janela_titulo')
     $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedSingle'; $f.MaximizeBox = $false
-    $f.ClientSize = New-Object Drawing.Size(520, 548); $f.Font = $fonte
+    $f.ClientSize = New-Object Drawing.Size(520, 586); $f.Font = $fonte
     $f.BackColor = [Drawing.Color]::FromArgb(246, 248, 250)
 
     $topo = New-Object System.Windows.Forms.Panel; $topo.Dock = 'Top'; $topo.Height = 74; $topo.BackColor = $azul
@@ -560,19 +979,20 @@ function New-JanelaConectar {
     $st = New-Object System.Windows.Forms.Label; $st.SetBounds(24, 322, 472, 84); $st.ForeColor = [Drawing.Color]::FromArgb(60, 60, 60)
 
     # bloco "Este PC"
-    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'c.grp_este_pc'); $gb.SetBounds(24, 414, 472, 90)
+    $gb = New-Object System.Windows.Forms.GroupBox; $gb.Text = (T 'c.grp_este_pc'); $gb.SetBounds(24, 414, 472, 128)
     $lEste = New-Object System.Windows.Forms.Label; $lEste.SetBounds(14, 24, 444, 24); $lEste.Font = New-Object Drawing.Font('Segoe UI Semibold', 10.5)
     $btCop = New-Object System.Windows.Forms.Button; $btCop.Text = (T 'g.copiar'); $btCop.SetBounds(14, 52, 130, 28); $btCop.FlatStyle = 'System'; $btCop.Enabled = $false
     $btSen = New-Object System.Windows.Forms.Button; $btSen.Text = (T 'c.btn_trocar_senha'); $btSen.SetBounds(152, 52, 230, 28); $btSen.FlatStyle = 'System'
-    $gb.Controls.AddRange(@($lEste, $btCop, $btSen))
+    $btCel = New-Object System.Windows.Forms.Button; $btCel.Text = (T 'c.btn_parear_celular'); $btCel.SetBounds(14, 88, 444, 28); $btCel.FlatStyle = 'System'
+    $gb.Controls.AddRange(@($lEste, $btCop, $btSen, $btCel))
 
-    $lkAtu = New-Object System.Windows.Forms.LinkLabel; $lkAtu.SetBounds(24, 514, 472, 22); $lkAtu.Visible = $false
+    $lkAtu = New-Object System.Windows.Forms.LinkLabel; $lkAtu.SetBounds(24, 552, 472, 22); $lkAtu.Visible = $false
 
     $f.Controls.AddRange(@($topo, $lh, $cbHost, $btAtu, $dica, $lr, $cbRes, $lf, $cbFps, $btCon, $st, $gb, $lkAtu))
     $f.AcceptButton = $btCon
 
     $Script:UI = @{ Form = $f; Host = $cbHost; Res = $cbRes; Fps = $cbFps; Conectar = $btCon; Atualizar = $btAtu; Status = $st; Azul = $azul
-                    EstePc = $lEste; Copiar = $btCop; TrocarSenha = $btSen; LinkAtualizacao = $lkAtu }
+                    EstePc = $lEste; Copiar = $btCop; TrocarSenha = $btSen; ParearCelular = $btCel; LinkAtualizacao = $lkAtu }
 
     if (-not $Script:ModoDemo) {
         $hist = Get-Historico
@@ -585,6 +1005,7 @@ function New-JanelaConectar {
     $btCon.Add_Click({ Invoke-Conectar })
     $btCop.Add_Click({ Copy-EstePc })
     $btSen.Add_Click({ Invoke-TrocarSenha })
+    $btCel.Add_Click({ try { Show-ParearCelular } catch { Set-StatusUI ((T 'c.erro_inesperado') + ' ' + $_.Exception.Message) 'erro' } })
     $lkAtu.Add_LinkClicked({ try { Start-Process ([string]$Script:UI.LinkAtualizacao.Tag) } catch { } })
     if (-not $Script:ModoDemo) {
         $f.Add_Shown({ try { Update-Peers } catch { }; try { Start-VerificarAtualizacao } catch { } })
@@ -750,6 +1171,13 @@ function Invoke-Demo {
             '"Peer":{"nodekey:aaaa":{"HostName":"casa-sala","DNSName":"casa-sala.exemplo.ts.net.","TailscaleIPs":["100.101.102.104"],"Online":true},' +
             '"nodekey:bbbb":{"HostName":"notebook","DNSName":"notebook.exemplo.ts.net.","TailscaleIPs":["100.101.102.105"],"Online":false}}}'
     $ts = ConvertFrom-TailscaleStatus -Json $json
+    if ($Tela -eq 'parear') {
+        $f = New-JanelaParearCelular -Ts $ts
+        $Script:UP.Pin.Text = '4821'
+        if ($Png) { Save-FormPng -Form $f -Caminho $Png; Get-TextosForm $f | ForEach-Object { Write-Output ("TXT: " + $_) }; $f.Dispose(); Write-Output "OK: $Png" }
+        else { [void]$f.ShowDialog() }
+        return
+    }
     $f = New-JanelaConectar
     Show-EstadoTailscale -Ts $ts -TextoAtual ($ts.Peers[0].Texto)
     Show-AvisoAtualizacao ([pscustomobject]@{ Versao = '1.3.0'; Url = 'https://github.com/otosco/AcessoRemoto/releases/latest' })

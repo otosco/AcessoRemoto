@@ -90,6 +90,7 @@ At the bottom of the Connect window:
 
 - **This PC**: its name and Tailscale IP, with a **Copy** button (copies `name (IP)`, handy to send to a friend).
 - **Change access password**: asks for administrator permission and opens the password window. The password is applied and checked for you (takes up to about a minute and a half, because Sunshine restarts).
+- **Pair phone / tablet**: shows this PC's IP (or another PC on your network) with a QR code and sends the PIN that the phone's Moonlight displayed (see "From a phone or tablet").
 - **Update notice**: when a new version is published, a link appears at the bottom ("New version X available"). It only looks at GitHub's public release page; with no internet, nothing happens.
 
 ## 3. Use with friends or family
@@ -105,13 +106,17 @@ To let a friend reach **one** of your PCs:
 
 They see **only** that PC, not the rest of your network. To cut access, remove the share in the same place and change the access password.
 
-## From a phone (iPhone or Android)
+## From a phone or tablet (iPhone or Android)
 
-1. Install the **Tailscale** and **Moonlight** apps and sign in to Tailscale with the same account.
-2. In Moonlight, tap **+** and type the PC's Tailscale IP (`100.x.x.x`, shown in the Tailscale app).
-3. Moonlight shows a PIN. In the phone's browser open `https://<PC IP>:47990/pin`, sign in with user **`acesso`** and the access password, type the PIN and any name.
+1. On the phone, install the **Tailscale** and **Moonlight** apps and sign in to Tailscale with the same account.
+2. In Moonlight, tap **+**, type the PC's IP (`100.x.x.x`) and tap the PC that appears. Moonlight shows a **4-digit PIN**.
+3. On the PC, open **Connect** and click **Pair phone / tablet**. The window shows the IP in large letters (with a **Copy** button and a QR code you can read with the camera), and lets you choose which PC the phone will access. Type the PIN and click **Pair**.
 
-You only do this once per device.
+![Pair phone / tablet window](docs/img/en/parear-celular.png)
+
+Done: on the phone, tap the PC to connect. You only do this once per device.
+
+> Plan B, without the program: in the phone's browser open `https://<PC IP>:47990/pin`, sign in with user **`acesso`** and the access password, and type the PIN.
 
 ---
 

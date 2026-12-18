@@ -69,7 +69,7 @@ Set-Idioma 'pt'; Verifica 'T com chave inexistente devolve a chave' ((T 'nao.exi
 # ---------------------------------------------------------------- 3. funcoes puras
 Write-Host '[3] Funcoes puras' -ForegroundColor Cyan
 . (Join-Path $src 'comum.ps1')
-Verifica 'versao.txt unica = 1.2.0' ((Get-VersaoApp -Pasta $src) -eq '1.2.0') (Get-VersaoApp -Pasta $src)
+Verifica 'versao.txt unica = 1.3.0' ((Get-VersaoApp -Pasta $src) -eq '1.3.0') (Get-VersaoApp -Pasta $src)
 Verifica '1.10.0 > 1.9.0' ((Compare-Versao '1.10.0' '1.9.0') -eq 1)
 Verifica 'v1.2.0 = 1.2.0' ((Compare-Versao 'v1.2.0' '1.2.0') -eq 0)
 Verifica '1.2 = 1.2.0 (completa com zeros)' ((Compare-Versao '1.2' '1.2.0') -eq 0)
@@ -99,6 +99,42 @@ $ts = ConvertFrom-TailscaleStatus -Json $jsonTs
 Verifica 'ConvertFrom-TailscaleStatus: estado/Self/peers' ($ts.Estado -eq 'Running' -and $ts.NomeEsteMicro -eq 'escritorio' -and $ts.IpEsteMicro -eq '100.101.102.103' -and $ts.Peers.Count -eq 2)
 Verifica 'peers: online primeiro, texto traduzido (en)' ($ts.Peers[0].HostName -eq 'casa-sala' -and $ts.Peers[0].Texto -like '*online' -and $ts.Peers[1].Texto -like '*offline')
 
+# --- parear celular: escolha do pedido (JSON simulado do GET /api/pin)
+function Get-Sel([string]$j, [string[]]$meus) { Select-PedidoCelular -Pedidos @((($j | ConvertFrom-Json).pairings)) -MeusIps $meus }
+$meusIps = @('192.168.0.10', '100.101.102.103')
+$s1 = Get-Sel '{"pairings":[{"id":"a1","address":"100.101.102.50","name":"Pixel"}]}' $meusIps
+Verifica 'celular: um pedido do celular -> um' ($s1.Estado -eq 'um' -and $s1.Pedido.id -eq 'a1' -and $s1.Pedido.name -eq 'Pixel')
+$s2 = Get-Sel '{"pairings":[{"id":"p1","address":"127.0.0.1","name":"PC"},{"id":"c1","address":"100.101.102.50","name":"iPhone"}]}' $meusIps
+Verifica 'celular: pedido do proprio PC (127.0.0.1) + celular -> so o celular' ($s2.Estado -eq 'um' -and $s2.Pedido.id -eq 'c1')
+$s2b = Get-Sel '{"pairings":[{"id":"p2","address":"::ffff:100.101.102.103","name":"PC"},{"id":"c1","address":"::ffff:100.101.102.50","name":"iPhone"}]}' $meusIps
+Verifica 'celular: pedido do PC via Tailscale (::ffff:) descartado' ($s2b.Estado -eq 'um' -and $s2b.Pedido.id -eq 'c1')
+$s3 = Get-Sel '{"pairings":[{"id":"c1","address":"100.101.102.50","name":"iPhone"},{"id":"c2","address":"100.101.102.51","name":"Galaxy"}]}' $meusIps
+Verifica 'celular: dois celulares -> varios (lista para escolher)' ($s3.Estado -eq 'varios' -and $s3.Candidatos.Count -eq 2 -and $null -eq $s3.Pedido)
+$s4 = Get-Sel '{"pairings":[]}' $meusIps
+Verifica 'celular: nenhum pedido -> nenhum' ($s4.Estado -eq 'nenhum' -and $s4.Candidatos.Count -eq 0)
+$s5 = Get-Sel '{"pairings":[{"id":"p1","address":"192.168.0.10","name":"PC"}]}' $meusIps
+Verifica 'celular: so pedido do proprio PC -> nenhum' ($s5.Estado -eq 'nenhum')
+
+# --- GET contra o painel local com usuario/senha de teste (nao altera nada); sem Sunshine local o estado e 'erro'
+$t0 = Get-Date
+$g401 = Get-PedidosPin -HostAlvo '127.0.0.1' -Usuario 'x_teste' -Senha 'senha-errada-123' -TimeoutSeg 6
+$dt = ((Get-Date) - $t0).TotalSeconds
+Write-Host ("  (informativo) GET 127.0.0.1:47990 com senha errada -> estado '{0}' em {1:N1}s {2}" -f $g401.Estado, $dt, $g401.Detalhe)
+Verifica 'GET /api/pin com senha errada nao trava e nao devolve pedidos' ($dt -lt 12 -and $g401.Estado -in @('senha', 'erro') -and @($g401.Pedidos).Count -eq 0)
+
+# --- QR: matriz e desenho (a leitura por decodificador independente foi validada a parte)
+Enable-QrCodigo
+$qm = [AcessoRemotoQr]::Codificar('100.101.102.103')
+Verifica 'QR: IP de 15 bytes -> versao 2 (25x25)' ($qm.GetLength(0) -eq 25 -and $qm.GetLength(1) -eq 25)
+Verifica 'QR: finder 7x7 nos tres cantos' ($qm[0,0] -and $qm[0,6] -and $qm[6,0] -and $qm[6,6] -and -not $qm[1,1] -and $qm[2,2] -and $qm[0,18] -and $qm[18,0])
+Verifica 'QR: versao 1 (texto curto = 21x21) e versao 3 (40 bytes = 29x29)' (([AcessoRemotoQr]::Codificar('abc')).GetLength(0) -eq 21 -and ([AcessoRemotoQr]::Codificar('a' * 40)).GetLength(0) -eq 29)
+$erroQr = $false; try { [void][AcessoRemotoQr]::Codificar('a' * 43) } catch { $erroQr = $true }
+Verifica 'QR: texto acima de 42 bytes e recusado' $erroQr
+Add-Type -AssemblyName System.Drawing
+$bq = New-QrBitmap -Texto '100.101.102.103' -Lado 148
+Verifica 'QR: bitmap quadrado com borda branca' ($bq.Width -eq $bq.Height -and $bq.Width -le 148 -and $bq.GetPixel(0, 0).ToArgb() -eq [Drawing.Color]::White.ToArgb() -and $bq.GetPixel(4 * 4, 4 * 4).ToArgb() -eq [Drawing.Color]::Black.ToArgb())
+$bq.Dispose()
+
 . (Join-Path $src 'instalar.ps1') -SomenteFuncoes -Idioma pt
 $chaveTeste = 'HKCU:\Software\AcessoRemotoTeste_' + [guid]::NewGuid().ToString('N')
 try {
@@ -118,7 +154,7 @@ Write-Host '[4] Janelas em modo -Demo (pt, en, es) + prints' -ForegroundColor Cy
 $tmpPrints = Join-Path ([IO.Path]::GetTempPath()) ('ar_prints_' + [guid]::NewGuid().ToString('N'))
 $res = & (Join-Path $PSScriptRoot 'gerar-prints.ps1') -Saida $tmpPrints
 foreach ($r in $res) { Verifica ("janela {0}/{1}" -f $r.Idioma, $r.Tela) ($r.Ok -and (Get-Item $r.Png).Length -gt 3000) $r.Saida }
-Verifica 'foram 18 prints (6 telas x 3 idiomas)' (@($res).Count -eq 18)
+Verifica 'foram 21 prints (7 telas x 3 idiomas)' (@($res).Count -eq 21)
 
 # ---------------------------------------------------------------- 5. prints sem dados reais
 Write-Host '[5] Prints sem dados reais' -ForegroundColor Cyan
@@ -148,6 +184,8 @@ foreach ($r in $res) {
 Verifica 'nenhum texto das janelas contem nome/usuario/IP reais' ($vazou.Count -eq 0) ($vazou -join '; ')
 $conectarTxt = @($res | Where-Object { $_.Tela -eq 'conectar' -and $_.Idioma -eq 'pt' } | ForEach-Object { $_.Textos }) -join ' | '
 Verifica 'Conectar mostra so PCs ficticios' ($conectarTxt -match 'escritorio' -and $conectarTxt -match 'casa-sala')
+$parTxt = @($res | Where-Object { $_.Tela -eq 'parear-celular' -and $_.Idioma -eq 'pt' } | ForEach-Object { $_.Textos }) -join ' | '
+Verifica 'Parear celular mostra so o PC/IP ficticio (escritorio, 100.101.102.103)' ($parTxt -match 'escritorio' -and $parTxt -match '100\.101\.102\.103')
 # varredura do repositorio (codigo, docs, readmes) por dados reais
 $repoVazou = @()
 foreach ($f in Get-ChildItem $raiz -Recurse -File -Include *.ps1, *.md, *.bat, *.vbs, *.yml, *.txt -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\(\.git|dist)\\' -and $_.Name -ne 'testes.ps1' }) {

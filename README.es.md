@@ -90,6 +90,7 @@ En la parte inferior de la ventana de Conectar:
 
 - **Este PC**: nombre e IP de Tailscale, con botón **Copiar** (copia `nombre (IP)`, útil para enviar a un amigo).
 - **Cambiar contraseña de acceso**: pide permiso de administrador y abre la ventana de contraseña. La contraseña se aplica y se comprueba por ti (tarda hasta un minuto y medio, porque Sunshine se reinicia).
+- **Emparejar celular / tableta**: muestra la IP de este PC (o de otro PC de tu red) con código QR y envía el PIN que mostró el Moonlight del móvil (ver "Desde el móvil o la tableta").
 - **Aviso de actualización**: cuando sale una versión nueva, aparece un enlace abajo ("Nueva versión X disponible"). Solo consulta la página pública de releases de GitHub; sin internet, no pasa nada.
 
 ## 3. Usar con amigos o familia
@@ -105,13 +106,17 @@ Para dejar que un amigo acceda a **un** PC tuyo:
 
 Solo ve **ese** PC, no el resto de tu red. Para cortar el acceso, quita el uso compartido en el mismo lugar y cambia la contraseña de acceso.
 
-## Desde el móvil (iPhone o Android)
+## Desde el móvil o la tableta (iPhone o Android)
 
-1. Instala las apps **Tailscale** y **Moonlight** e inicia sesión en Tailscale con la misma cuenta.
-2. En Moonlight, toca **+** y escribe la IP de Tailscale del PC (`100.x.x.x`, aparece en la app de Tailscale).
-3. Moonlight muestra un PIN. En el navegador del móvil abre `https://<IP del PC>:47990/pin`, entra con el usuario **`acesso`** y la contraseña de acceso, escribe el PIN y un nombre cualquiera.
+1. En el móvil, instala las apps **Tailscale** y **Moonlight** e inicia sesión en Tailscale con la misma cuenta.
+2. En Moonlight, toca **+**, escribe la IP del PC (`100.x.x.x`) y toca el PC que aparezca. Moonlight muestra un **PIN de 4 dígitos**.
+3. En el PC, abre **Conectar** y haz clic en **Emparejar celular / tableta**. La ventana muestra la IP en letras grandes (con botón **Copiar** y un código QR para leer con la cámara) y te deja elegir a qué PC accederá el móvil. Escribe el PIN y haz clic en **Emparejar**.
 
-Esto se hace una sola vez por dispositivo.
+![Ventana Emparejar celular / tableta](docs/img/es/parear-celular.png)
+
+Listo: en el móvil, toca el PC para conectar. Esto se hace una sola vez por dispositivo.
+
+> Plan B, sin el programa: en el navegador del móvil abre `https://<IP del PC>:47990/pin`, entra con el usuario **`acesso`** y la contraseña de acceso, y escribe el PIN.
 
 ---
 

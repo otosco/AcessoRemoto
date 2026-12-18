@@ -90,6 +90,7 @@ No rodapé da janela do Conectar:
 
 - **Este PC**: nome e IP Tailscale, com botão **Copiar** (copia `nome (IP)`, bom para mandar a um amigo).
 - **Trocar senha de acesso**: pede permissão de administrador e abre a janela de senha. A senha é aplicada e conferida para você (leva até cerca de um minuto e meio, porque o Sunshine reinicia).
+- **Parear celular / tablet**: mostra o IP deste PC (ou de outro PC da sua rede) com QR code e envia o PIN que o Moonlight do celular mostrou (veja "Pelo celular ou tablet").
 - **Aviso de atualização**: quando sai uma versão nova, aparece um link no rodapé ("Nova versão X disponível"). Ele só consulta a página pública de releases do GitHub; sem internet, nada acontece.
 
 ## 3. Usar com amigos ou família
@@ -105,13 +106,17 @@ Para deixar um amigo acessar **um** PC seu:
 
 Ele enxerga **só** esse PC, não o resto da sua rede. Para cortar o acesso, remova o compartilhamento no mesmo lugar e troque a senha de acesso.
 
-## Pelo celular (iPhone ou Android)
+## Pelo celular ou tablet (iPhone ou Android)
 
-1. Instale os apps **Tailscale** e **Moonlight** e entre no Tailscale com a mesma conta.
-2. No Moonlight, toque em **+** e digite o IP Tailscale do PC (`100.x.x.x`, aparece no app do Tailscale).
-3. O Moonlight mostra um PIN. No navegador do celular, abra `https://<IP do PC>:47990/pin`, entre com usuário **`acesso`** e a senha de acesso, digite o PIN e um nome qualquer.
+1. No celular, instale os apps **Tailscale** e **Moonlight** e entre no Tailscale com a mesma conta.
+2. No Moonlight, toque em **+**, digite o IP do PC (`100.x.x.x`) e toque no PC que aparecer. O Moonlight mostra um **PIN de 4 dígitos**.
+3. No PC, abra o **Conectar** e clique em **Parear celular / tablet**. A janela já mostra o IP em letras grandes (com botão **Copiar** e um QR code para ler com a câmera), e você pode escolher qual PC o celular vai acessar. Digite o PIN e clique em **Parear**.
 
-Isso só é feito uma vez por aparelho.
+![Janela Parear celular / tablet](docs/img/pt/parear-celular.png)
+
+Pronto: no celular, toque no PC para conectar. Isso só é feito uma vez por aparelho.
+
+> Plano B, sem o programa: no navegador do celular, abra `https://<IP do PC>:47990/pin`, entre com o usuário **`acesso`** e a senha de acesso e digite o PIN.
 
 ---
 

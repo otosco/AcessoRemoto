@@ -13,6 +13,7 @@ $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 $telas = @(
     @{ Nome = 'conectar';             Script = 'conectar.ps1';    Args = @('-Demo') },
+    @{ Nome = 'parear-celular';       Script = 'conectar.ps1';    Args = @('-Demo', 'parear') },
     @{ Nome = 'instalador-opcoes';    Script = 'instalar.ps1';    Args = @('-Demo', 'opcoes') },
     @{ Nome = 'instalador-progresso'; Script = 'instalar.ps1';    Args = @('-Demo', 'progresso') },
     @{ Nome = 'instalador-final';     Script = 'instalar.ps1';    Args = @('-Demo', 'final') },
